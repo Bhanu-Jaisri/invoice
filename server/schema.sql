@@ -175,6 +175,7 @@ CREATE TABLE IF NOT EXISTS orders (
     igst_amount DECIMAL(10, 2) DEFAULT 0,
     total_amount DECIMAL(10, 2),
     has_gst BOOLEAN DEFAULT TRUE,
+    bill_number TEXT,
     status TEXT DEFAULT 'Active',
     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

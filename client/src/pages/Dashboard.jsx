@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Plus, Search, FileText, Trash2, XCircle, Pencil, FileCheck, ShoppingBag, TrendingUp, Calendar, BookOpen, CreditCard, FileUp, Tag, CheckCircle, AlertCircle, Filter, ArrowUpRight, ArrowDownRight, Download, FileSpreadsheet, CheckSquare, Square, Loader2, X, SlidersHorizontal, User, MapPin, RotateCcw, Building2 } from 'lucide-react';
-import { extractCityFromAddress, toTitleCase, exportReportToWord, exportReportToExcel, exportElementToA4Pdf } from '../utils/cityAndExportUtils';
+import { Plus, Search, FileText, Trash2, XCircle, Pencil, FileCheck, ShoppingBag, TrendingUp, Calendar, BookOpen, CreditCard, FileUp, Tag, Check, CheckCircle, AlertCircle, Filter, ArrowUpRight, ArrowDownRight, Download, FileSpreadsheet, CheckSquare, Square, Loader2, X, SlidersHorizontal, User, MapPin, RotateCcw, Building2 } from 'lucide-react';
+import { extractCityFromAddress, toTitleCase, exportReportToWord, exportReportToExcel, exportMultiReportToWord, exportMultiReportToExcel, exportElementToA4Pdf } from '../utils/cityAndExportUtils';
 
 const toYYYYMMDD = (val) => {
     if (!val) return '';
@@ -9,6 +9,10 @@ const toYYYYMMDD = (val) => {
         const cleanStr = val.split('T')[0].trim();
         if (/^\d{4}-\d{2}-\d{2}$/.test(cleanStr)) {
             return cleanStr;
+        }
+        if (/^\d{2}[-/]\d{2}[-/]\d{4}$/.test(cleanStr)) {
+            const parts = cleanStr.split(/[-/]/);
+            return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
         }
     }
     const d = new Date(val);
@@ -30,12 +34,62 @@ const formatDate = (dateString) => {
     return cleanStr;
 };
 
+// Formats order number for dashboard display (e.g. "OD/22062026/01" -> "01", "02", "03")
+const formatShortOrderNumber = (orderNumber) => {
+    if (!orderNumber) return '-';
+    const str = String(orderNumber).trim();
+    const slashParts = str.split('/');
+    if (slashParts.length > 1) {
+        const lastPart = slashParts[slashParts.length - 1].trim();
+        const num = parseInt(lastPart, 10);
+        if (!isNaN(num)) return num < 10 ? `0${num}` : String(num);
+        return lastPart;
+    }
+    const dashParts = str.split(/[-_]/);
+    if (dashParts.length > 1) {
+        const lastPart = dashParts[dashParts.length - 1].trim();
+        const num = parseInt(lastPart, 10);
+        if (!isNaN(num)) return num < 10 ? `0${num}` : String(num);
+        return lastPart;
+    }
+    const num = parseInt(str, 10);
+    if (!isNaN(num)) return num < 10 ? `0${num}` : String(num);
+    return str;
+};
+
 const getTodayDateString = () => {
     const d = new Date();
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
+};
+
+const formatMonthYear = (ymString) => {
+    if (!ymString || typeof ymString !== 'string') return '';
+    const cleanStr = ymString.trim().slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(cleanStr)) return ymString;
+    const [y, m] = cleanStr.split('-');
+    const monthNames = [
+        'January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December'
+    ];
+    const mIdx = parseInt(m, 10) - 1;
+    return `${monthNames[mIdx] || m} ${y}`;
+};
+
+const TYPE_LABELS = {
+    'invoices': 'Sales Invoices',
+    'received-invoices': 'Received Invoices (Purchases)',
+    'quotations': 'Quotations',
+    'orders': 'Order Forms'
+};
+
+const TYPE_TITLES = {
+    'invoices': 'SALES TAX INVOICES REPORT',
+    'received-invoices': 'RECEIVED INVOICES (PURCHASES) REPORT',
+    'quotations': 'QUOTATIONS REPORT',
+    'orders': 'ORDER FORMS REPORT'
 };
 
 const COLUMN_CONFIGS = {
@@ -90,6 +144,7 @@ const COLUMN_CONFIGS = {
     ],
     'orders': [
         { key: 'order_number', label: 'Order #', default: true },
+        { key: 'bill_number', label: 'Bill #', default: true },
         { key: 'order_date', label: 'Order Date', default: true },
         { key: 'customer_name', label: 'Customer Name', default: true },
         { key: 'city', label: 'City', default: true },
@@ -111,6 +166,20 @@ const COLUMN_CONFIGS = {
     ]
 };
 
+const isOrderPaymentCompleted = (order) => {
+    if (!order) return false;
+    const s = String(order.payment_status || '').toLowerCase().trim();
+    if (s === 'payment completed' || s === 'completed' || s === 'fully paid' || s === 'full payment') return true;
+    const total = parseFloat(order.total_amount || 0);
+    const paid = parseFloat(order.payment_amount || 0);
+    if (total > 0 && paid >= total) return true;
+    return false;
+};
+
+const getOrderPaymentDisplayStatus = (order) => {
+    return isOrderPaymentCompleted(order) ? 'Payment Completed' : 'Payment Pending';
+};
+
 const Dashboard = () => {
     const location = useLocation();
     const [invoices, setInvoices] = useState([]);
@@ -120,70 +189,143 @@ const Dashboard = () => {
     const [activeTab, setActiveTab] = useState(() => location.state?.activeTab || 'overview');
     const [loading, setLoading] = useState(true);
 
-    // Order Form search & pricing filter
+    // Order Form search & filters
     const [orderSearch, setOrderSearch] = useState('');
     const [orderPricingFilter, setOrderPricingFilter] = useState('ALL'); // 'ALL' or 'MISSING'
+    const [orderStatusFilter, setOrderStatusFilter] = useState('ALL'); // 'ALL', 'ACTIVE', 'PENDING', 'DELIVERED', 'PAY_PENDING', 'PAY_COMPLETED', 'MISSING'
+    const [orderCategoryFilter, setOrderCategoryFilter] = useState('ALL'); // 'ALL', 'Daily Calendar', 'Monthly Calendar', 'Dairy', 'Other'
+
+    // Helper to test if an order has a given category
+    const doesOrderMatchCategory = (order, catFilter) => {
+        if (!catFilter || catFilter === 'ALL') return true;
+        const norm = catFilter.toLowerCase().trim();
+
+        const matchesSingle = (val) => {
+            if (!val) return norm === 'others' || norm === 'other';
+            const v = String(val).toLowerCase().trim();
+            if (norm === 'daily calendar' || norm === 'daily') {
+                return v.includes('daily');
+            }
+            if (norm === 'monthly calendar' || norm === 'monthly') {
+                return v.includes('monthly');
+            }
+            if (norm === 'dairy' || norm === 'diary') {
+                return v.includes('dairy') || v.includes('diary');
+            }
+            if (norm === 'others' || norm === 'other') {
+                return !v.includes('daily') && !v.includes('monthly') && !v.includes('dairy') && !v.includes('diary');
+            }
+            return v === norm;
+        };
+
+        if (Array.isArray(order.items) && order.items.length > 0) {
+            return order.items.some(it => matchesSingle(it.item_type || it.item_category));
+        }
+        return matchesSingle(order.item_type);
+    };
 
     // Delivery modal state
     const [deliveryModal, setDeliveryModal] = useState(null); // { order } | null
     const [deliveredQty, setDeliveredQty] = useState('');
+
+    // Order Payment & Bill Number modal state
+    const [orderPaymentModal, setOrderPaymentModal] = useState(null); // order object
+    const [paymentModalStatus, setPaymentModalStatus] = useState('Payment Pending'); // 'Payment Pending' | 'Payment Completed'
+    const [paymentModalBillNo, setPaymentModalBillNo] = useState('');
+    const [paymentModalAmount, setPaymentModalAmount] = useState('');
+    const [savingOrderPayment, setSavingOrderPayment] = useState(false);
+
+    // Dedicated Bill Number Quick Modal
+    const [orderBillModal, setOrderBillModal] = useState(null);
+    const [orderBillInput, setOrderBillInput] = useState('');
+    const [savingBillNumber, setSavingBillNumber] = useState(false);
 
     // Year & Month Filter state for GST Settlement
     const currentYear = new Date().getFullYear();
     const [selectedYear, setSelectedYear] = useState(String(currentYear));
     const [selectedMonth, setSelectedMonth] = useState('ALL');
 
-    // Custom Column Export State
+    // Custom Column Export State (supports single or multi-type selection into a single file)
     const [isExportModalOpen, setIsExportModalOpen] = useState(false);
-    const [exportReportType, setExportReportType] = useState('invoices');
-    const [selectedColumns, setSelectedColumns] = useState([]);
+    const [selectedReportTypes, setSelectedReportTypes] = useState(['invoices']); // e.g. ['invoices', 'received-invoices', 'orders']
+    const [activeColumnConfigType, setActiveColumnConfigType] = useState('invoices');
+    const [selectedColumnsByType, setSelectedColumnsByType] = useState({
+        'invoices': (COLUMN_CONFIGS['invoices'] || []).filter(c => c.default).map(c => c.key),
+        'received-invoices': (COLUMN_CONFIGS['received-invoices'] || []).filter(c => c.default).map(c => c.key),
+        'quotations': (COLUMN_CONFIGS['quotations'] || []).filter(c => c.default).map(c => c.key),
+        'orders': (COLUMN_CONFIGS['orders'] || []).filter(c => c.default).map(c => c.key)
+    });
     const [generatingPdf, setGeneratingPdf] = useState(false);
     const [exportCustomerFilter, setExportCustomerFilter] = useState('');
     const [exportCityFilter, setExportCityFilter] = useState('');
     const [exportAddressFilter, setExportAddressFilter] = useState('');
+    // Date & Month filter state for Custom Column Export
+    const [exportDateFilterMode, setExportDateFilterMode] = useState('all'); // 'all', 'month', 'date', 'range'
+    const [exportMonthFilter, setExportMonthFilter] = useState(''); // 'YYYY-MM'
+    const [exportSingleDateFilter, setExportSingleDateFilter] = useState(''); // 'YYYY-MM-DD'
+    const [exportStartDateFilter, setExportStartDateFilter] = useState(''); // 'YYYY-MM-DD'
+    const [exportEndDateFilter, setExportEndDateFilter] = useState(''); // 'YYYY-MM-DD'
 
     const openExportModal = (type = 'invoices') => {
         const rType = type === 'overview' ? 'invoices' : type;
-        setExportReportType(rType);
-        const configs = COLUMN_CONFIGS[rType] || [];
-        const defaults = configs.filter(c => c.default).map(c => c.key);
-        setSelectedColumns(defaults);
+        setSelectedReportTypes([rType]);
+        setActiveColumnConfigType(rType);
         setExportCustomerFilter('');
         setExportCityFilter('');
         setExportAddressFilter('');
+        setExportDateFilterMode('all');
+        setExportMonthFilter('');
+        setExportSingleDateFilter('');
+        setExportStartDateFilter('');
+        setExportEndDateFilter('');
         setIsExportModalOpen(true);
     };
 
-    const handleReportTypeChange = (newType) => {
-        setExportReportType(newType);
-        const configs = COLUMN_CONFIGS[newType] || [];
-        const defaults = configs.filter(c => c.default).map(c => c.key);
-        setSelectedColumns(defaults);
-        setExportCustomerFilter('');
-        setExportCityFilter('');
-        setExportAddressFilter('');
+    const toggleReportType = (type) => {
+        setSelectedReportTypes(prev => {
+            if (prev.includes(type)) {
+                if (prev.length === 1) return prev; // Keep at least one type selected
+                const next = prev.filter(t => t !== type);
+                if (activeColumnConfigType === type) {
+                    setActiveColumnConfigType(next[0]);
+                }
+                return next;
+            } else {
+                setActiveColumnConfigType(type);
+                return [...prev, type];
+            }
+        });
     };
 
-    const toggleColumn = (key) => {
-        setSelectedColumns(prev =>
-            prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]
-        );
+    const toggleColumnForType = (type, key) => {
+        setSelectedColumnsByType(prev => {
+            const current = prev[type] || [];
+            const updated = current.includes(key) ? current.filter(k => k !== key) : [...current, key];
+            return { ...prev, [type]: updated };
+        });
     };
 
-    const selectAllColumns = () => {
-        const configs = COLUMN_CONFIGS[exportReportType] || [];
-        setSelectedColumns(configs.map(c => c.key));
+    const selectAllColumnsForType = (type) => {
+        const configs = COLUMN_CONFIGS[type] || [];
+        setSelectedColumnsByType(prev => ({
+            ...prev,
+            [type]: configs.map(c => c.key)
+        }));
     };
 
-    const deselectAllColumns = () => {
-        setSelectedColumns([]);
+    const deselectAllColumnsForType = (type) => {
+        setSelectedColumnsByType(prev => ({
+            ...prev,
+            [type]: []
+        }));
     };
 
     const getCellValue = (item, key, type) => {
         switch (key) {
             case 'invoice_number': return item.invoice_number || item.bill_number || '-';
+            case 'bill_number': return item.bill_number || '-';
             case 'quotation_number': return item.quotation_number || '-';
-            case 'order_number': return item.order_number || '-';
+            case 'order_number': return formatShortOrderNumber(item.order_number);
             case 'invoice_date':
             case 'quotation_date':
             case 'order_date': return item.invoice_date || item.quotation_date || item.order_date ? formatDate(item.invoice_date || item.quotation_date || item.order_date) : '-';
@@ -236,7 +378,10 @@ const Dashboard = () => {
             case 'price_per_unit': return item.price_per_unit ? parseFloat(item.price_per_unit).toFixed(2) : '-';
             case 'approval_status': return item.approval_status || 'Pending';
             case 'delivery_status': return item.delivery_status || 'Not Delivered';
-            case 'payment_status': return item.payment_status || 'Not Received';
+            case 'payment_status': {
+                if (type === 'orders') return getOrderPaymentDisplayStatus(item);
+                return item.payment_status || 'Not Received';
+            }
             case 'advance_amount': return item.advance_amount ? parseFloat(item.advance_amount).toFixed(2) : '0.00';
             case 'notes': return item.notes || '-';
             default: return item[key] ? String(item[key]) : '-';
@@ -262,6 +407,12 @@ const Dashboard = () => {
         return extractCityFromAddress(addr);
     };
 
+    const getItemDate = (item, type) => {
+        if (!item) return '';
+        const raw = item.invoice_date || item.quotation_date || item.order_date || item.created_at;
+        return toYYYYMMDD(raw);
+    };
+
     const getRawExportItems = (type) => {
         if (type === 'invoices') return invoices;
         if (type === 'received-invoices') return receivedInvoices;
@@ -276,45 +427,114 @@ const Dashboard = () => {
         const cityFilter = exportCityFilter.trim().toLowerCase();
 
         return raw.filter(item => {
+            // Party / Customer Filter
             if (custFilter) {
                 const pName = getItemPartyName(item, type).toLowerCase();
                 if (!pName.includes(custFilter)) return false;
             }
+            // City / Address Filter
             if (cityFilter) {
                 const cName = getItemCity(item, type).toLowerCase();
                 const addr = getItemAddress(item, type).toLowerCase();
                 if (!cName.includes(cityFilter) && !addr.includes(cityFilter)) return false;
             }
+            // Date & Month Filters
+            if (exportDateFilterMode === 'month' && exportMonthFilter) {
+                const itemDate = getItemDate(item, type);
+                if (!itemDate || !itemDate.startsWith(exportMonthFilter)) return false;
+            } else if (exportDateFilterMode === 'date' && exportSingleDateFilter) {
+                const itemDate = getItemDate(item, type);
+                if (!itemDate || itemDate !== exportSingleDateFilter) return false;
+            } else if (exportDateFilterMode === 'range') {
+                const itemDate = getItemDate(item, type);
+                if (exportStartDateFilter && (!itemDate || itemDate < exportStartDateFilter)) return false;
+                if (exportEndDateFilter && (!itemDate || itemDate > exportEndDateFilter)) return false;
+            }
             return true;
         });
     };
 
-    const getExportFileBaseName = (type) => {
-        let tag = '';
+    const getConsolidatedExportFileName = (extension = '') => {
+        let typePart = 'Custom_Report';
+        if (selectedReportTypes.length === 1) {
+            typePart = `${selectedReportTypes[0].toUpperCase()}_Report`;
+        } else if (selectedReportTypes.length === 4) {
+            typePart = 'Consolidated_All_Documents_Report';
+        } else {
+            typePart = `Combined_${selectedReportTypes.map(t => t.replace('-invoices', '_inv')).join('_')}_Report`;
+        }
+
+        let filterTag = '';
+        if (exportDateFilterMode === 'month' && exportMonthFilter) {
+            const formattedMonth = formatMonthYear(exportMonthFilter).replace(/[^a-zA-Z0-9_-]/g, '_');
+            filterTag += `_Month_${formattedMonth}`;
+        } else if (exportDateFilterMode === 'date' && exportSingleDateFilter) {
+            filterTag += `_Date_${exportSingleDateFilter}`;
+        } else if (exportDateFilterMode === 'range') {
+            if (exportStartDateFilter && exportEndDateFilter) {
+                filterTag += `_${exportStartDateFilter}_to_${exportEndDateFilter}`;
+            } else if (exportStartDateFilter) {
+                filterTag += `_From_${exportStartDateFilter}`;
+            } else if (exportEndDateFilter) {
+                filterTag += `_To_${exportEndDateFilter}`;
+            }
+        }
         if (exportCityFilter.trim()) {
             const cleanCity = toTitleCase(exportCityFilter.trim()).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 20);
-            tag += `_City_${cleanCity}`;
+            filterTag += `_City_${cleanCity}`;
         }
         if (exportCustomerFilter.trim()) {
             const cleanCust = exportCustomerFilter.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 20);
-            tag += `_${cleanCust}`;
+            filterTag += `_${cleanCust}`;
         }
-        return `${type.toUpperCase()}_Report${tag}_${getTodayDateString()}`;
+        const base = `${typePart}${filterTag}_${getTodayDateString()}`;
+        return extension ? `${base}.${extension}` : base;
+    };
+
+    const buildExportSections = () => {
+        if (!selectedReportTypes || selectedReportTypes.length === 0) {
+            return { error: 'Please select at least one document type to export.' };
+        }
+
+        const sections = [];
+        for (const type of selectedReportTypes) {
+            const config = COLUMN_CONFIGS[type] || [];
+            const colKeys = selectedColumnsByType[type] || [];
+            const activeCols = config.filter(c => colKeys.includes(c.key));
+
+            if (activeCols.length === 0) {
+                return { error: `Please select at least one column for ${TYPE_LABELS[type] || type}.` };
+            }
+
+            const targetItems = getTargetExportItems(type);
+            const headers = ['S.No', ...activeCols.map(c => c.label)];
+            const rows = targetItems.map((item, idx) => {
+                const rowVals = activeCols.map(c => getCellValue(item, c.key, type));
+                return [idx + 1, ...rowVals];
+            });
+
+            sections.push({
+                typeKey: type,
+                title: TYPE_TITLES[type] || `${type.toUpperCase()} REPORT`,
+                headers,
+                rows,
+                activeCols,
+                targetItems
+            });
+        }
+
+        const totalRecords = sections.reduce((sum, s) => sum + s.rows.length, 0);
+        if (totalRecords === 0) {
+            return { error: 'No records available to export matching the selected filters across selected document types.' };
+        }
+
+        return { sections, totalRecords };
     };
 
     const handleRunExportExcel = () => {
-        const type = exportReportType;
-        const targetItems = getTargetExportItems(type);
-        if (targetItems.length === 0) {
-            alert('No records available to export matching the selected filters.');
-            return;
-        }
-
-        const config = COLUMN_CONFIGS[type] || [];
-        const activeCols = config.filter(c => selectedColumns.includes(c.key));
-
-        if (activeCols.length === 0) {
-            alert('Please select at least one column to export.');
+        const { sections, error } = buildExportSections();
+        if (error) {
+            alert(error);
             return;
         }
 
@@ -327,11 +547,24 @@ const Dashboard = () => {
             email: user.office_email || ''
         };
 
-        const titleText = type === 'invoices' ? 'SALES TAX INVOICES REPORT' :
-            type === 'received-invoices' ? 'RECEIVED INVOICES (PURCHASES) REPORT' :
-                type === 'quotations' ? 'QUOTATIONS REPORT' : 'ORDERS REPORT';
+        const titleText = selectedReportTypes.length === 1
+            ? (TYPE_TITLES[selectedReportTypes[0]] || 'CUSTOM REPORT')
+            : 'CONSOLIDATED MULTI-DOCUMENT REPORT';
 
         const filterNotes = [];
+        if (exportDateFilterMode === 'month' && exportMonthFilter) {
+            filterNotes.push(`Month: ${formatMonthYear(exportMonthFilter)}`);
+        } else if (exportDateFilterMode === 'date' && exportSingleDateFilter) {
+            filterNotes.push(`Date: ${formatDate(exportSingleDateFilter)}`);
+        } else if (exportDateFilterMode === 'range') {
+            if (exportStartDateFilter && exportEndDateFilter) {
+                filterNotes.push(`Period: ${formatDate(exportStartDateFilter)} to ${formatDate(exportEndDateFilter)}`);
+            } else if (exportStartDateFilter) {
+                filterNotes.push(`From Date: ${formatDate(exportStartDateFilter)}`);
+            } else if (exportEndDateFilter) {
+                filterNotes.push(`To Date: ${formatDate(exportEndDateFilter)}`);
+            }
+        }
         if (exportCityFilter.trim()) {
             filterNotes.push(`City: ${toTitleCase(exportCityFilter.trim())}`);
         }
@@ -339,36 +572,20 @@ const Dashboard = () => {
             filterNotes.push(`Party: ${exportCustomerFilter.trim()}`);
         }
 
-        const headers = ['S.No', ...activeCols.map(c => c.label)];
-        const rows = targetItems.map((item, idx) => {
-            const rowVals = activeCols.map(c => getCellValue(item, c.key, type));
-            return [idx + 1, ...rowVals];
-        });
-
-        exportReportToExcel({
+        exportMultiReportToExcel({
             title: titleText,
             company,
             filterNotes,
-            headers,
-            rows,
-            filename: getExportFileBaseName(type)
+            sections,
+            filename: getConsolidatedExportFileName()
         });
         setIsExportModalOpen(false);
     };
 
     const handleRunExportWord = () => {
-        const type = exportReportType;
-        const targetItems = getTargetExportItems(type);
-        if (targetItems.length === 0) {
-            alert('No records available to export matching the selected filters.');
-            return;
-        }
-
-        const config = COLUMN_CONFIGS[type] || [];
-        const activeCols = config.filter(c => selectedColumns.includes(c.key));
-
-        if (activeCols.length === 0) {
-            alert('Please select at least one column to export.');
+        const { sections, error } = buildExportSections();
+        if (error) {
+            alert(error);
             return;
         }
 
@@ -381,11 +598,24 @@ const Dashboard = () => {
             email: user.office_email || ''
         };
 
-        const titleText = type === 'invoices' ? 'SALES TAX INVOICES REPORT' :
-            type === 'received-invoices' ? 'RECEIVED INVOICES (PURCHASES) REPORT' :
-                type === 'quotations' ? 'QUOTATIONS REPORT' : 'ORDERS REPORT';
+        const titleText = selectedReportTypes.length === 1
+            ? (TYPE_TITLES[selectedReportTypes[0]] || 'CUSTOM REPORT')
+            : 'CONSOLIDATED MULTI-DOCUMENT REPORT';
 
         const filterNotes = [];
+        if (exportDateFilterMode === 'month' && exportMonthFilter) {
+            filterNotes.push(`Month: <strong>${formatMonthYear(exportMonthFilter)}</strong>`);
+        } else if (exportDateFilterMode === 'date' && exportSingleDateFilter) {
+            filterNotes.push(`Date: <strong>${formatDate(exportSingleDateFilter)}</strong>`);
+        } else if (exportDateFilterMode === 'range') {
+            if (exportStartDateFilter && exportEndDateFilter) {
+                filterNotes.push(`Period: <strong>${formatDate(exportStartDateFilter)} to ${formatDate(exportEndDateFilter)}</strong>`);
+            } else if (exportStartDateFilter) {
+                filterNotes.push(`From Date: <strong>${formatDate(exportStartDateFilter)}</strong>`);
+            } else if (exportEndDateFilter) {
+                filterNotes.push(`To Date: <strong>${formatDate(exportEndDateFilter)}</strong>`);
+            }
+        }
         if (exportCityFilter.trim()) {
             filterNotes.push(`City: <strong>${toTitleCase(exportCityFilter.trim())}</strong>`);
         }
@@ -393,37 +623,20 @@ const Dashboard = () => {
             filterNotes.push(`Party: <strong>${exportCustomerFilter.trim()}</strong>`);
         }
 
-        const headers = ['S.No', ...activeCols.map(c => c.label)];
-        const rows = targetItems.map((item, idx) => {
-            const rowVals = activeCols.map(c => getCellValue(item, c.key, type));
-            return [idx + 1, ...rowVals];
-        });
-
-        exportReportToWord({
+        exportMultiReportToWord({
             title: titleText,
             company,
             filterNotes,
-            headers,
-            rows,
-            filename: getExportFileBaseName(type)
+            sections,
+            filename: getConsolidatedExportFileName()
         });
         setIsExportModalOpen(false);
     };
 
     const handleRunExportPDF = async () => {
-        const type = exportReportType;
-        const targetItems = getTargetExportItems(type);
-        const rawItems = getRawExportItems(type);
-        if (targetItems.length === 0) {
-            alert('No records available to export matching the selected filters.');
-            return;
-        }
-
-        const config = COLUMN_CONFIGS[type] || [];
-        const activeCols = config.filter(c => selectedColumns.includes(c.key));
-
-        if (activeCols.length === 0) {
-            alert('Please select at least one column to export.');
+        const { sections, error, totalRecords } = buildExportSections();
+        if (error) {
+            alert(error);
             return;
         }
 
@@ -436,7 +649,9 @@ const Dashboard = () => {
             const officeGstin = user.office_gstin || '';
             const officeMobile = user.office_mobile || '';
 
-            const isLandscape = activeCols.length > 5;
+            // Auto landscape detection: if any section has more than 5 headers
+            const maxHeaders = sections.reduce((max, s) => Math.max(max, s.headers.length), 0);
+            const isLandscape = maxHeaders > 5;
 
             pdfContainer = document.createElement('div');
             pdfContainer.style.position = 'absolute';
@@ -448,21 +663,24 @@ const Dashboard = () => {
             pdfContainer.style.fontFamily = 'Arial, sans-serif';
             pdfContainer.style.color = '#1f2937';
 
-            const tableHeadersHtml = activeCols.map(c => `<th style="padding: 8px 6px; text-align: left; font-size: 9px; font-weight: bold; text-transform: uppercase; color: #374151; border-bottom: 2px solid #d1d5db; word-break: break-word;">${c.label}</th>`).join('');
-
-            const tableRowsHtml = targetItems.map((item, idx) => {
-                const cellsHtml = activeCols.map(c => {
-                    const val = getCellValue(item, c.key, type);
-                    return `<td style="padding: 6px; font-size: 9px; color: #111827; border-bottom: 1px solid #e5e7eb; word-break: break-word;">${val}</td>`;
-                }).join('');
-                return `<tr><td style="padding: 6px; font-size: 9px; font-weight: bold; color: #4b5563; border-bottom: 1px solid #e5e7eb; text-align: center;">${idx + 1}</td>${cellsHtml}</tr>`;
-            }).join('');
-
-            const titleText = type === 'invoices' ? 'OUR SALES TAX INVOICES REPORT' :
-                type === 'received-invoices' ? 'RECEIVED INVOICES (PURCHASES) REPORT' :
-                    type === 'quotations' ? 'QUOTATIONS REPORT' : 'ORDERS REPORT';
+            const titleText = selectedReportTypes.length === 1
+                ? (TYPE_TITLES[selectedReportTypes[0]] || 'CUSTOM REPORT')
+                : 'CONSOLIDATED MULTI-DOCUMENT REPORT';
 
             const filterNotes = [];
+            if (exportDateFilterMode === 'month' && exportMonthFilter) {
+                filterNotes.push(`Month: <strong>${formatMonthYear(exportMonthFilter)}</strong>`);
+            } else if (exportDateFilterMode === 'date' && exportSingleDateFilter) {
+                filterNotes.push(`Date: <strong>${formatDate(exportSingleDateFilter)}</strong>`);
+            } else if (exportDateFilterMode === 'range') {
+                if (exportStartDateFilter && exportEndDateFilter) {
+                    filterNotes.push(`Period: <strong>${formatDate(exportStartDateFilter)} to ${formatDate(exportEndDateFilter)}</strong>`);
+                } else if (exportStartDateFilter) {
+                    filterNotes.push(`From Date: <strong>${formatDate(exportStartDateFilter)}</strong>`);
+                } else if (exportEndDateFilter) {
+                    filterNotes.push(`To Date: <strong>${formatDate(exportEndDateFilter)}</strong>`);
+                }
+            }
             if (exportCityFilter.trim()) {
                 filterNotes.push(`City: <strong>${toTitleCase(exportCityFilter.trim())}</strong>`);
             }
@@ -470,37 +688,59 @@ const Dashboard = () => {
                 filterNotes.push(`Party: <strong>${exportCustomerFilter.trim()}</strong>`);
             }
 
+            const sectionsHtml = sections.map((sec, sIdx) => {
+                const tableHeadersHtml = sec.activeCols.map(c => `<th style="padding: 7px 6px; text-align: left; font-size: 8.5px; font-weight: bold; text-transform: uppercase; color: #374151; border-bottom: 2px solid #d1d5db; word-break: break-word;">${c.label}</th>`).join('');
+
+                const tableRowsHtml = sec.targetItems.map((item, idx) => {
+                    const cellsHtml = sec.activeCols.map(c => {
+                        const val = getCellValue(item, c.key, sec.typeKey);
+                        return `<td style="padding: 5px 6px; font-size: 8.5px; color: #111827; border-bottom: 1px solid #e5e7eb; word-break: break-word;">${val}</td>`;
+                    }).join('');
+                    return `<tr><td style="padding: 5px 6px; font-size: 8.5px; font-weight: bold; color: #4b5563; border-bottom: 1px solid #e5e7eb; text-align: center;">${idx + 1}</td>${cellsHtml}</tr>`;
+                }).join('');
+
+                return `
+                    <div style="margin-top: 18px; margin-bottom: 6px; padding: 6px 10px; background-color: #f3f4f6; border-left: 4px solid #0923b5; border-radius: 4px;">
+                        <span style="font-size: 11px; font-weight: bold; color: #0923b5; text-transform: uppercase;">${sIdx + 1}. ${sec.title}</span>
+                        <span style="font-size: 10px; color: #6b7280; margin-left: 8px;">(${sec.targetItems.length} records)</span>
+                    </div>
+                    <table style="width: 100%; border-collapse: collapse; margin-bottom: 14px; table-layout: fixed;">
+                        <thead>
+                            <tr style="background-color: #f9fafb;">
+                                <th style="padding: 7px 6px; text-align: center; width: 36px; font-size: 8.5px; font-weight: bold; color: #374151; border-bottom: 2px solid #d1d5db;">#</th>
+                                ${tableHeadersHtml}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${sec.targetItems.length === 0 
+                                ? `<tr><td colspan="${sec.activeCols.length + 1}" style="padding: 10px; text-align: center; color: #9ca3af; font-size: 8.5px; font-style: italic;">No records matching filters</td></tr>` 
+                                : tableRowsHtml}
+                        </tbody>
+                    </table>
+                `;
+            }).join('');
+
             pdfContainer.innerHTML = `
-                <div style="border-bottom: 2px solid #0923b5; padding-bottom: 12px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: flex-start;">
+                <div style="border-bottom: 2px solid #0923b5; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-start;">
                     <div>
-                        <h1 style="margin: 0; font-size: 20px; font-weight: 800; color: #0923b5;">${officeName}</h1>
-                        ${officeAddress ? `<p style="margin: 3px 0 0; font-size: 10px; color: #4b5563;">${officeAddress}</p>` : ''}
-                        ${officeGstin ? `<p style="margin: 2px 0 0; font-size: 10px; color: #4b5563;">GSTIN: <strong>${officeGstin}</strong> | Mobile: ${officeMobile}</p>` : ''}
+                        <h1 style="margin: 0; font-size: 18px; font-weight: 800; color: #0923b5;">${officeName}</h1>
+                        ${officeAddress ? `<p style="margin: 2px 0 0; font-size: 9.5px; color: #4b5563;">${officeAddress}</p>` : ''}
+                        ${officeGstin ? `<p style="margin: 2px 0 0; font-size: 9.5px; color: #4b5563;">GSTIN: <strong>${officeGstin}</strong> | Mobile: ${officeMobile}</p>` : ''}
                     </div>
                     <div style="text-align: right;">
-                        <h2 style="margin: 0; font-size: 16px; font-weight: 800; color: #111827;">${titleText}</h2>
-                        <p style="margin: 3px 0 0; font-size: 10px; color: #6b7280;">Date Generated: <strong>${formatDate(new Date())}</strong></p>
-                        <p style="margin: 2px 0 0; font-size: 10px; color: #6b7280;">Total Records: <strong>${targetItems.length}</strong>${targetItems.length !== rawItems.length ? ` (filtered from ${rawItems.length})` : ''}</p>
-                        ${filterNotes.length > 0 ? `<p style="margin: 2px 0 0; font-size: 10px; color: #0923b5;">Filter: ${filterNotes.join(' | ')}</p>` : ''}
+                        <h2 style="margin: 0; font-size: 14px; font-weight: 800; color: #111827;">${titleText}</h2>
+                        <p style="margin: 2px 0 0; font-size: 9.5px; color: #6b7280;">Date Generated: <strong>${formatDate(new Date())}</strong></p>
+                        <p style="margin: 2px 0 0; font-size: 9.5px; color: #6b7280;">Total Sections: <strong>${sections.length}</strong> | Total Records: <strong>${totalRecords}</strong></p>
+                        ${filterNotes.length > 0 ? `<p style="margin: 2px 0 0; font-size: 9px; color: #0923b5;">Filter: ${filterNotes.join(' | ')}</p>` : ''}
                     </div>
                 </div>
 
-                <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px; table-layout: fixed;">
-                    <thead>
-                        <tr style="background-color: #f3f4f6;">
-                            <th style="padding: 8px 6px; text-align: center; width: 40px; font-size: 9px; font-weight: bold; color: #374151; border-bottom: 2px solid #d1d5db;">#</th>
-                            ${tableHeadersHtml}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${tableRowsHtml}
-                    </tbody>
-                </table>
+                ${sectionsHtml}
             `;
 
             document.body.appendChild(pdfContainer);
 
-            await exportElementToA4Pdf(pdfContainer, `${getExportFileBaseName(type)}.pdf`, {
+            await exportElementToA4Pdf(pdfContainer, `${getConsolidatedExportFileName('pdf')}`, {
                 forcedOrientation: isLandscape ? 'landscape' : 'portrait'
             });
 
@@ -846,6 +1086,95 @@ const Dashboard = () => {
             fetchOrders();
         } catch (err) {
             console.error(err);
+        }
+    };
+
+    // --- Dedicated Bill Number quick-update modal ---
+    const openOrderBillModal = (order) => {
+        setOrderBillModal(order);
+        setOrderBillInput(order.bill_number || '');
+    };
+
+    const handleSaveOrderBillNumber = async (overrideValue) => {
+        if (!orderBillModal) return;
+        setSavingBillNumber(true);
+        try {
+            const user = JSON.parse(localStorage.getItem('user'));
+            const valueToSave = overrideValue !== undefined ? overrideValue : orderBillInput;
+            const trimmed = valueToSave && String(valueToSave).trim() !== '' ? String(valueToSave).trim() : null;
+
+            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/orders/${orderBillModal.id}/bill-number`, {
+                method: 'PATCH',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-user-id': user ? user.id : ''
+                },
+                body: JSON.stringify({ bill_number: trimmed })
+            });
+
+            if (res.ok) {
+                setOrders(prev => prev.map(o => o.id === orderBillModal.id ? { ...o, bill_number: trimmed } : o));
+                setOrderBillModal(null);
+                setOrderBillInput('');
+            } else {
+                const data = await res.json();
+                alert(data.error || 'Failed to update bill number.');
+            }
+        } catch (err) {
+            console.error('Error updating bill number:', err);
+            alert('Failed to update bill number.');
+        } finally {
+            setSavingBillNumber(false);
+        }
+    };
+
+    // --- Order Payment quick-update modal ---
+    const openOrderPaymentModal = (order) => {
+        setOrderPaymentModal(order);
+        const completed = isOrderPaymentCompleted(order);
+        setPaymentModalStatus(completed ? 'Payment Completed' : 'Payment Pending');
+        setPaymentModalBillNo(order.bill_number || '');
+        setPaymentModalAmount(order.payment_amount !== null && order.payment_amount !== undefined && parseFloat(order.payment_amount) > 0 ? String(order.payment_amount) : '');
+    };
+
+    const handleSaveOrderPayment = async () => {
+        if (!orderPaymentModal) return;
+        setSavingOrderPayment(true);
+        try {
+            const user = JSON.parse(localStorage.getItem('user'));
+            const totalAmount = parseFloat(orderPaymentModal.total_amount || 0);
+            let finalAmount = parseFloat(paymentModalAmount || 0);
+            if (paymentModalStatus === 'Payment Completed' && (!paymentModalAmount || finalAmount <= 0)) {
+                finalAmount = totalAmount;
+            }
+
+            const trimmedBill = paymentModalBillNo && paymentModalBillNo.trim() !== '' ? paymentModalBillNo.trim() : null;
+
+            const res = await fetch(`${import.meta.env.VITE_API_URL}/api/orders/${orderPaymentModal.id}/payment`, {
+                method: 'PATCH',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-user-id': user ? user.id : ''
+                },
+                body: JSON.stringify({
+                    payment_status: paymentModalStatus,
+                    payment_amount: finalAmount,
+                    bill_number: trimmedBill
+                })
+            });
+
+            if (res.ok) {
+                setOrderPaymentModal(null);
+                fetchOrders();
+            } else {
+                const data = await res.json();
+                alert(data.error || 'Failed to update payment status.');
+            }
+        } catch (err) {
+            console.error('Error updating order payment:', err);
+            alert('Failed to update payment status.');
+        } finally {
+            setSavingOrderPayment(false);
         }
     };
 
@@ -1296,11 +1625,11 @@ const Dashboard = () => {
                     )}
                     <button
                         onClick={() => openExportModal(activeTab === 'overview' ? 'invoices' : activeTab)}
-                        className="bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 px-3.5 py-2.5 rounded-xl flex items-center justify-center space-x-1.5 transition-all font-bold text-xs shadow-xs"
-                        title="Custom Column Selector & Export PDF / Excel / Word by City & Customer"
+                        className="bg-purple-600 hover:bg-purple-700 text-white px-3.5 py-2.5 rounded-xl flex items-center justify-center space-x-1.5 transition-all font-bold text-xs shadow-md cursor-pointer"
+                        title="Custom Report & Column Export - Filter by Date, Month, City & Customer, and Download PDF / Excel / Word"
                     >
                         <SlidersHorizontal size={15} />
-                        <span>Export PDF / Excel / Word</span>
+                        <span>Custom Report & Column Export</span>
                     </button>
                 </div>
             </div>
@@ -2065,14 +2394,45 @@ const Dashboard = () => {
 
                         {activeTab === 'orders' && (() => {
                             const orderSearchLower = orderSearch.trim().toLowerCase();
-                            const baseOrders = (orderPricingFilter === 'MISSING'
-                                ? orders.filter(o => getOrderPricingStatus(o) !== null)
-                                : orders).slice().sort(compareOrdersDesc);
+
+                            // Filter counts
+                            const activeOrdersCount = orders.filter(o => o.status !== 'Cancelled').length;
+                            const pendingOrdersCount = orders.filter(o => o.delivery_status !== 'Delivered' && o.status !== 'Cancelled').length;
+                            const deliveredOrdersCount = orders.filter(o => o.delivery_status === 'Delivered').length;
+                            const payPendingCount = orders.filter(o => !isOrderPaymentCompleted(o) && o.status !== 'Cancelled').length;
+                            const payCompletedCount = orders.filter(o => isOrderPaymentCompleted(o)).length;
+
+                            // Category counts
+                            const dailyOrdersCount = orders.filter(o => doesOrderMatchCategory(o, 'Daily Calendar')).length;
+                            const monthlyOrdersCount = orders.filter(o => doesOrderMatchCategory(o, 'Monthly Calendar')).length;
+                            const dairyOrdersCount = orders.filter(o => doesOrderMatchCategory(o, 'Dairy')).length;
+                            const otherOrdersCount = orders.filter(o => doesOrderMatchCategory(o, 'Other')).length;
+
+                            const baseOrders = orders.filter(order => {
+                                if (orderCategoryFilter !== 'ALL' && !doesOrderMatchCategory(order, orderCategoryFilter)) {
+                                    return false;
+                                }
+                                if (orderStatusFilter === 'ACTIVE') {
+                                    if (order.status === 'Cancelled') return false;
+                                } else if (orderStatusFilter === 'PENDING') {
+                                    if (order.delivery_status === 'Delivered') return false;
+                                } else if (orderStatusFilter === 'DELIVERED') {
+                                    if (order.delivery_status !== 'Delivered') return false;
+                                } else if (orderStatusFilter === 'PAY_PENDING') {
+                                    if (isOrderPaymentCompleted(order)) return false;
+                                } else if (orderStatusFilter === 'PAY_COMPLETED') {
+                                    if (!isOrderPaymentCompleted(order)) return false;
+                                } else if (orderStatusFilter === 'MISSING' || orderPricingFilter === 'MISSING') {
+                                    if (getOrderPricingStatus(order) === null) return false;
+                                }
+                                return true;
+                            }).slice().sort(compareOrdersDesc);
 
                             const filteredOrders = orderSearchLower
                                 ? baseOrders.filter(order => {
                                     const nameMatch = (order.customer_name || '').toLowerCase().includes(orderSearchLower);
                                     const addressMatch = (order.customer_address || '').toLowerCase().includes(orderSearchLower);
+                                    const billMatch = (order.bill_number || '').toLowerCase().includes(orderSearchLower);
 
                                     // Precise Order # matching (handles last /00 sequence value like "/00", "/01", "01", "1", "#1", etc.)
                                     const orderNum = (order.order_number || '').trim().toLowerCase();
@@ -2124,72 +2484,216 @@ const Dashboard = () => {
                                     const gstTagMatch = (isWithGst ? 'with gst' : 'without gst').includes(orderSearchLower);
                                     const gstinTagMatch = (order.gstin && order.gstin.trim() ? 'with gstin' : 'without gstin').includes(orderSearchLower);
 
-                                    return nameMatch || addressMatch || orderNumMatch || itemTypeMatch || itemsMatch || gstinMatch || gstTagMatch || gstinTagMatch;
+                                    return nameMatch || addressMatch || orderNumMatch || billMatch || itemTypeMatch || itemsMatch || gstinMatch || gstTagMatch || gstinTagMatch;
                                 })
                                 : baseOrders;
 
                             return (
                                 <>
                                     {/* Filter Toggle Tabs & Search Bar */}
-                                    <div className="p-4 border-b border-gray-100 bg-gray-50/60 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                                        <div className="flex items-center gap-2 flex-wrap">
+                                    <div className="p-4 border-b border-gray-100 bg-gray-50/60 flex flex-col gap-3">
+                                        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setOrderStatusFilter('ALL'); setOrderPricingFilter('ALL'); }}
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderStatusFilter === 'ALL' && orderPricingFilter === 'ALL'
+                                                        ? 'bg-primary text-white shadow-xs'
+                                                        : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
+                                                        }`}
+                                                >
+                                                    <span>All Orders</span>
+                                                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderStatusFilter === 'ALL' && orderPricingFilter === 'ALL' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                        {orders.length}
+                                                    </span>
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setOrderStatusFilter('ACTIVE'); setOrderPricingFilter('ALL'); }}
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderStatusFilter === 'ACTIVE'
+                                                        ? 'bg-green-600 text-white shadow-xs'
+                                                        : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
+                                                        }`}
+                                                >
+                                                    <span>Active</span>
+                                                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderStatusFilter === 'ACTIVE' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                        {activeOrdersCount}
+                                                    </span>
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setOrderStatusFilter('PENDING'); setOrderPricingFilter('ALL'); }}
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderStatusFilter === 'PENDING'
+                                                        ? 'bg-amber-600 text-white shadow-xs'
+                                                        : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
+                                                        }`}
+                                                >
+                                                    <span>Pending Delivery</span>
+                                                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderStatusFilter === 'PENDING' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                        {pendingOrdersCount}
+                                                    </span>
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setOrderStatusFilter('DELIVERED'); setOrderPricingFilter('ALL'); }}
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderStatusFilter === 'DELIVERED'
+                                                        ? 'bg-blue-600 text-white shadow-xs'
+                                                        : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
+                                                        }`}
+                                                >
+                                                    <span>✓ Delivered</span>
+                                                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderStatusFilter === 'DELIVERED' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                        {deliveredOrdersCount}
+                                                    </span>
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setOrderStatusFilter('PAY_PENDING'); setOrderPricingFilter('ALL'); }}
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderStatusFilter === 'PAY_PENDING'
+                                                        ? 'bg-rose-600 text-white shadow-xs'
+                                                        : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
+                                                        }`}
+                                                >
+                                                    <span>⏳ Payment Pending</span>
+                                                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderStatusFilter === 'PAY_PENDING' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                        {payPendingCount}
+                                                    </span>
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setOrderStatusFilter('PAY_COMPLETED'); setOrderPricingFilter('ALL'); }}
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderStatusFilter === 'PAY_COMPLETED'
+                                                        ? 'bg-emerald-600 text-white shadow-xs'
+                                                        : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
+                                                        }`}
+                                                >
+                                                    <span>✓ Payment Completed</span>
+                                                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderStatusFilter === 'PAY_COMPLETED' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                        {payCompletedCount}
+                                                    </span>
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setOrderStatusFilter('MISSING'); setOrderPricingFilter('MISSING'); }}
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderStatusFilter === 'MISSING' || orderPricingFilter === 'MISSING'
+                                                        ? 'bg-amber-600 text-white shadow-xs'
+                                                        : 'bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200'
+                                                        }`}
+                                                >
+                                                    <span>⚠️ Missing Rate/Qty</span>
+                                                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${orderStatusFilter === 'MISSING' || orderPricingFilter === 'MISSING' ? 'bg-white/20 text-white' : 'bg-amber-200/80 text-amber-900'}`}>
+                                                        {ordersWithoutRateOrQty.length}
+                                                    </span>
+                                                </button>
+
+                                                {missingOrderSeqs.length > 0 && (
+                                                    <div className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 text-amber-900 border border-amber-300 flex items-center gap-1.5">
+                                                        <span className="text-amber-700">Missing Serials:</span>
+                                                        <span className="font-mono font-black text-amber-900">
+                                                            #{missingOrderSeqs.slice(0, 4).join(', #')}{missingOrderSeqs.length > 4 ? ` (+${missingOrderSeqs.length - 4} more)` : ''}
+                                                        </span>
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <div className="relative w-full lg:w-72">
+                                                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+                                                <input
+                                                    type="text"
+                                                    id="order-search-input"
+                                                    placeholder="Search order #, bill #, customer…"
+                                                    value={orderSearch}
+                                                    onChange={e => setOrderSearch(e.target.value)}
+                                                    className="w-full pl-9 pr-9 py-1.5 text-sm border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
+                                                />
+                                                {orderSearch && (
+                                                    <button
+                                                        onClick={() => setOrderSearch('')}
+                                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors"
+                                                        title="Clear search"
+                                                    >
+                                                        <X size={14} />
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {/* Category Filter Pills (Daily Calendar, Monthly Calendar, Dairy, Others, All) */}
+                                        <div className="flex items-center gap-1.5 flex-wrap pt-2.5 border-t border-gray-200/80">
+                                            <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wider mr-1 flex items-center gap-1">
+                                                <Tag size={12} className="text-gray-400" /> Category:
+                                            </span>
                                             <button
                                                 type="button"
-                                                onClick={() => setOrderPricingFilter('ALL')}
-                                                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${orderPricingFilter === 'ALL'
+                                                onClick={() => setOrderCategoryFilter('ALL')}
+                                                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderCategoryFilter === 'ALL'
                                                     ? 'bg-primary text-white shadow-xs'
                                                     : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
                                                     }`}
                                             >
-                                                <span>All Orders</span>
-                                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderPricingFilter === 'ALL' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                <span>All Categories</span>
+                                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderCategoryFilter === 'ALL' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
                                                     {orders.length}
                                                 </span>
                                             </button>
-
                                             <button
                                                 type="button"
-                                                onClick={() => setOrderPricingFilter('MISSING')}
-                                                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${orderPricingFilter === 'MISSING'
+                                                onClick={() => setOrderCategoryFilter('Daily Calendar')}
+                                                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderCategoryFilter === 'Daily Calendar'
                                                     ? 'bg-amber-600 text-white shadow-xs'
-                                                    : 'bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200'
+                                                    : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
                                                     }`}
                                             >
-                                                <span>⚠️ Missing Rate / Qty</span>
-                                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${orderPricingFilter === 'MISSING' ? 'bg-white/20 text-white' : 'bg-amber-200/80 text-amber-900'}`}>
-                                                    {ordersWithoutRateOrQty.length}
+                                                <span>Daily Calendar</span>
+                                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderCategoryFilter === 'Daily Calendar' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                    {dailyOrdersCount}
                                                 </span>
                                             </button>
-
-                                            {missingOrderSeqs.length > 0 && (
-                                                <div className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 text-amber-900 border border-amber-300 flex items-center gap-1.5">
-                                                    <span className="text-amber-700">Missing Serials:</span>
-                                                    <span className="font-mono font-black text-amber-900">
-                                                        #{missingOrderSeqs.slice(0, 4).join(', #')}{missingOrderSeqs.length > 4 ? ` (+${missingOrderSeqs.length - 4} more)` : ''}
-                                                    </span>
-                                                </div>
-                                            )}
-                                        </div>
-
-                                        <div className="relative w-full sm:w-72">
-                                            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-                                            <input
-                                                type="text"
-                                                id="order-search-input"
-                                                placeholder="Search order #, customer, GSTIN, item…"
-                                                value={orderSearch}
-                                                onChange={e => setOrderSearch(e.target.value)}
-                                                className="w-full pl-9 pr-9 py-1.5 text-sm border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
-                                            />
-                                            {orderSearch && (
-                                                <button
-                                                    onClick={() => setOrderSearch('')}
-                                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors"
-                                                    title="Clear search"
-                                                >
-                                                    <X size={14} />
-                                                </button>
-                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => setOrderCategoryFilter('Monthly Calendar')}
+                                                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderCategoryFilter === 'Monthly Calendar'
+                                                    ? 'bg-cyan-600 text-white shadow-xs'
+                                                    : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
+                                                    }`}
+                                            >
+                                                <span>Monthly Calendar</span>
+                                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderCategoryFilter === 'Monthly Calendar' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                    {monthlyOrdersCount}
+                                                </span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setOrderCategoryFilter('Dairy')}
+                                                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderCategoryFilter === 'Dairy'
+                                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                                    : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
+                                                    }`}
+                                            >
+                                                <span>Dairy</span>
+                                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderCategoryFilter === 'Dairy' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                    {dairyOrdersCount}
+                                                </span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setOrderCategoryFilter('Other')}
+                                                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${orderCategoryFilter === 'Other'
+                                                    ? 'bg-purple-600 text-white shadow-xs'
+                                                    : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
+                                                    }`}
+                                            >
+                                                <span>Others</span>
+                                                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${orderCategoryFilter === 'Other' ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                    {otherOrdersCount}
+                                                </span>
+                                            </button>
                                         </div>
                                     </div>
 
@@ -2248,24 +2752,27 @@ const Dashboard = () => {
                                         <thead>
                                             <tr className="bg-gray-50 border-b border-gray-100">
                                                 <th className="p-4 font-bold text-xs text-gray-400 uppercase">Order #</th>
+                                                <th className="p-4 font-bold text-xs text-purple-700 uppercase">Bill #</th>
                                                 <th className="p-4 font-bold text-xs text-gray-400 uppercase">Date</th>
                                                 <th className="p-4 font-bold text-xs text-gray-400 uppercase">Customer</th>
-                                                <th className="p-4 font-bold text-xs text-gray-400 uppercase">Item Category</th>
                                                 <th className="p-4 font-bold text-xs text-gray-400 uppercase">Total Amount</th>
-                                                <th className="p-4 font-bold text-xs text-gray-400 uppercase">Status</th>
+                                                <th className="p-4 font-bold text-xs text-indigo-700 uppercase">Payment Status</th>
+                                                <th className="p-4 font-bold text-xs text-gray-400 uppercase">Status & Delivery</th>
                                                 <th className="p-4 font-bold text-xs text-gray-400 uppercase">Actions</th>
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-gray-100">
                                             {loading ? (
-                                                <tr><td colSpan="7" className="p-8 text-center text-gray-400">Loading Orders...</td></tr>
+                                                <tr><td colSpan="8" className="p-8 text-center text-gray-400">Loading Orders...</td></tr>
                                             ) : filteredOrders.map((order) => {
                                                 const pricingStatus = getOrderPricingStatus(order);
                                                 const hasGst = order.has_gst !== false && (order.has_gst === true || parseFloat(order.cgst_amount || 0) + parseFloat(order.sgst_amount || 0) + parseFloat(order.igst_amount || 0) > 0);
                                                 return (
                                                     <tr key={order.id} className="hover:bg-gray-50/50 transition-colors">
                                                         <td className="p-4 font-bold text-primary">
-                                                            <div>{order.order_number}</div>
+                                                            <div className="font-mono text-base font-black text-primary tracking-wide" title={`Full Order #: ${order.order_number}`}>
+                                                                {formatShortOrderNumber(order.order_number)}
+                                                            </div>
                                                             {pricingStatus && (
                                                                 <span className={`inline-block mt-1 text-[9px] font-black px-1.5 py-0.5 rounded border uppercase tracking-wider ${pricingStatus.missing === 'BOTH'
                                                                     ? 'bg-rose-50 text-rose-700 border-rose-200'
@@ -2273,6 +2780,29 @@ const Dashboard = () => {
                                                                     }`}>
                                                                     ⚠️ {pricingStatus.label}
                                                                 </span>
+                                                            )}
+                                                        </td>
+                                                        <td className="p-4">
+                                                            {order.bill_number ? (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => openOrderBillModal(order)}
+                                                                    className="font-mono text-xs font-black text-gray-800 bg-gray-100 hover:bg-purple-50 hover:text-purple-700 hover:border-purple-300 px-2.5 py-1 rounded-lg border border-gray-200 transition-all cursor-pointer inline-flex items-center gap-1.5 shadow-2xs group"
+                                                                    title="Click to edit Bill #"
+                                                                >
+                                                                    <span>{order.bill_number}</span>
+                                                                    <Pencil size={11} className="text-gray-400 group-hover:text-purple-600 transition-colors" />
+                                                                </button>
+                                                            ) : (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => openOrderBillModal(order)}
+                                                                    className="text-[11px] font-semibold text-gray-400 hover:text-purple-700 bg-gray-50 hover:bg-purple-50 px-2.5 py-1 rounded-lg border border-dashed border-gray-300 hover:border-purple-300 transition-all cursor-pointer inline-flex items-center gap-1 shadow-2xs"
+                                                                    title="Bill number is empty. Click to enter Bill #"
+                                                                >
+                                                                    <Plus size={12} />
+                                                                    <span>Add Bill #</span>
+                                                                </button>
                                                             )}
                                                         </td>
                                                         <td className="p-4 text-sm text-gray-600">{formatDate(order.order_date)}</td>
@@ -2293,11 +2823,6 @@ const Dashboard = () => {
                                                                 )}
                                                             </div>
                                                         </td>
-                                                        <td className="p-4 text-sm text-gray-600">
-                                                            <span className="bg-blue-50 text-primary font-semibold text-xs px-2.5 py-1 rounded-full">
-                                                                {order.item_type}
-                                                            </span>
-                                                        </td>
                                                         <td className="p-4 text-sm font-bold text-gray-900">
                                                             <div>₹{parseFloat(order.total_amount || 0).toFixed(2)}</div>
                                                             <div className="mt-1">
@@ -2314,6 +2839,36 @@ const Dashboard = () => {
                                                             {pricingStatus && (
                                                                 <span className="text-[10px] text-amber-600 font-medium block mt-0.5">Rate/Qty Pending</span>
                                                             )}
+                                                        </td>
+                                                        <td className="p-4">
+                                                            <div className="flex flex-col items-start gap-1">
+                                                                {isOrderPaymentCompleted(order) ? (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => openOrderPaymentModal(order)}
+                                                                        className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-all cursor-pointer inline-flex items-center gap-1.5 shadow-2xs"
+                                                                        title="Payment is completed. Click to update."
+                                                                    >
+                                                                        <span>✓ Completed</span>
+                                                                        <Pencil size={10} className="opacity-60" />
+                                                                    </button>
+                                                                ) : (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => openOrderPaymentModal(order)}
+                                                                        className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-all cursor-pointer inline-flex items-center gap-1.5 shadow-2xs"
+                                                                        title="Payment is pending. Click to update."
+                                                                    >
+                                                                        <span>⏳ Pending</span>
+                                                                        <Pencil size={10} className="opacity-60" />
+                                                                    </button>
+                                                                )}
+                                                                {parseFloat(order.payment_amount || 0) > 0 && (
+                                                                    <span className="text-[10px] text-gray-500 font-medium">
+                                                                        Paid: ₹{parseFloat(order.payment_amount || 0).toFixed(2)}
+                                                                    </span>
+                                                                )}
+                                                            </div>
                                                         </td>
                                                         <td className="p-4">
                                                             <div className="flex flex-col items-start gap-1">
@@ -2378,8 +2933,8 @@ const Dashboard = () => {
                                             })}
                                             {!loading && filteredOrders.length === 0 && (
                                                 <tr>
-                                                    <td colSpan="7" className="p-12 text-center text-gray-400 text-sm">
-                                                        {orderSearch ? `No orders match "${orderSearch}".` : 'No order forms found. Create one to get started.'}
+                                                    <td colSpan="8" className="p-12 text-center text-gray-400 text-sm">
+                                                        {orderSearch ? `No orders match "${orderSearch}".` : 'No order forms found matching the selected filter.'}
                                                     </td>
                                                 </tr>
                                             )}
@@ -2398,7 +2953,7 @@ const Dashboard = () => {
                     <div className="bg-white w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden animate-fadeIn" onClick={e => e.stopPropagation()}>
                         <div className="bg-gradient-to-r from-emerald-500 to-teal-600 p-5 text-white">
                             <h2 className="text-lg font-bold">Mark as Delivered</h2>
-                            <p className="text-emerald-100 text-xs mt-0.5 truncate">Order: {deliveryModal.order_number} — {deliveryModal.customer_name}</p>
+                            <p className="text-emerald-100 text-xs mt-0.5 truncate">Order #{formatShortOrderNumber(deliveryModal.order_number)} — {deliveryModal.customer_name}</p>
                         </div>
                         <div className="p-6 space-y-4">
                             <div>
@@ -2438,15 +2993,234 @@ const Dashboard = () => {
                 </div>
             )}
 
+            {/* Dedicated Bill Number Quick-Update Modal */}
+            {orderBillModal && (
+                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={() => setOrderBillModal(null)}>
+                    <div className="bg-white w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden animate-fadeIn" onClick={e => e.stopPropagation()}>
+                        <div className="bg-gradient-to-r from-purple-700 to-indigo-700 p-5 text-white">
+                            <div className="flex justify-between items-center">
+                                <h2 className="text-base font-bold flex items-center gap-2">
+                                    <FileText size={18} />
+                                    <span>Update Bill Number</span>
+                                </h2>
+                                <button onClick={() => setOrderBillModal(null)} className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10 cursor-pointer">
+                                    <X size={18} />
+                                </button>
+                            </div>
+                            <p className="text-purple-100 text-xs mt-1 truncate">
+                                Order #{formatShortOrderNumber(orderBillModal.order_number)} — {orderBillModal.customer_name}
+                            </p>
+                        </div>
+
+                        <div className="p-5 space-y-4 text-xs">
+                            <div>
+                                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5 flex items-center justify-between">
+                                    <span>Bill Number</span>
+                                    {orderBillModal.bill_number ? (
+                                        <span className="text-[10px] text-purple-700 font-bold bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200">
+                                            Current: {orderBillModal.bill_number}
+                                        </span>
+                                    ) : (
+                                        <span className="text-[10px] text-gray-400 font-normal italic">Currently Empty</span>
+                                    )}
+                                </label>
+                                <input
+                                    type="text"
+                                    autoFocus
+                                    placeholder="Enter bill # (or leave empty to clear)"
+                                    value={orderBillInput}
+                                    onChange={e => setOrderBillInput(e.target.value)}
+                                    onKeyDown={e => {
+                                        if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            handleSaveOrderBillNumber();
+                                        }
+                                    }}
+                                    className="w-full border border-gray-300 rounded-xl px-3.5 py-2 text-sm font-mono font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
+                                />
+                                <p className="text-[11px] text-gray-400 mt-1.5">
+                                    Bill number stays empty by default. Enter the bill number once issued, or leave empty to keep/clear.
+                                </p>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100">
+                                <div>
+                                    {orderBillModal.bill_number && (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleSaveOrderBillNumber('')}
+                                            disabled={savingBillNumber}
+                                            className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-rose-600 hover:bg-rose-50 border border-rose-200 transition-colors cursor-pointer"
+                                            title="Clear bill number and reset back to empty"
+                                        >
+                                            Clear to Empty
+                                        </button>
+                                    )}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setOrderBillModal(null)}
+                                        className="px-3 py-1.5 rounded-xl text-xs font-bold text-gray-600 hover:bg-gray-100 transition-colors cursor-pointer"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleSaveOrderBillNumber()}
+                                        disabled={savingBillNumber}
+                                        className="px-4 py-2 rounded-xl text-xs font-bold bg-primary hover:bg-secondary text-white shadow-md transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                                    >
+                                        {savingBillNumber ? (
+                                            <>
+                                                <Loader2 size={13} className="animate-spin" />
+                                                <span>Saving...</span>
+                                            </>
+                                        ) : (
+                                            <span>Save Bill #</span>
+                                        )}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Order Payment & Bill Number Modal */}
+            {orderPaymentModal && (
+                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={() => setOrderPaymentModal(null)}>
+                    <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl overflow-hidden animate-fadeIn" onClick={e => e.stopPropagation()}>
+                        <div className="bg-gradient-to-r from-purple-700 via-indigo-700 to-blue-700 p-5 text-white">
+                            <div className="flex justify-between items-center">
+                                <h2 className="text-lg font-bold flex items-center gap-2">
+                                    <CreditCard size={20} />
+                                    <span>Update Payment Status</span>
+                                </h2>
+                                <button onClick={() => setOrderPaymentModal(null)} className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10 cursor-pointer">
+                                    <X size={18} />
+                                </button>
+                            </div>
+                            <p className="text-purple-100 text-xs mt-1 truncate">
+                                Order #{formatShortOrderNumber(orderPaymentModal.order_number)} — {orderPaymentModal.customer_name}
+                            </p>
+                            <div className="mt-2.5 inline-block bg-white/20 backdrop-blur-xs px-2.5 py-1 rounded-lg text-xs font-bold">
+                                Total Order Value: ₹{parseFloat(orderPaymentModal.total_amount || 0).toFixed(2)}
+                            </div>
+                        </div>
+
+                        <div className="p-6 space-y-4 text-xs">
+                            {/* 1. Payment Status Selection */}
+                            <div>
+                                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">
+                                    1. Payment Status *
+                                </label>
+                                <div className="grid grid-cols-2 gap-3">
+                                    <button
+                                        type="button"
+                                        onClick={() => setPaymentModalStatus('Payment Pending')}
+                                        className={`p-3 rounded-xl border text-left flex flex-col justify-between transition-all cursor-pointer ${
+                                            paymentModalStatus === 'Payment Pending'
+                                                ? 'bg-amber-50 border-amber-500 text-amber-900 font-bold shadow-xs'
+                                                : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                                        }`}
+                                    >
+                                        <span className="text-sm">⏳</span>
+                                        <span className="text-xs font-bold mt-1">Payment Pending</span>
+                                        <span className="text-[10px] opacity-75 font-normal">Awaiting customer payment</span>
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setPaymentModalStatus('Payment Completed');
+                                            if (!paymentModalAmount || parseFloat(paymentModalAmount) === 0) {
+                                                setPaymentModalAmount(String(parseFloat(orderPaymentModal.total_amount || 0)));
+                                            }
+                                        }}
+                                        className={`p-3 rounded-xl border text-left flex flex-col justify-between transition-all cursor-pointer ${
+                                            paymentModalStatus === 'Payment Completed'
+                                                ? 'bg-emerald-50 border-emerald-500 text-emerald-900 font-bold shadow-xs'
+                                                : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                                        }`}
+                                    >
+                                        <span className="text-sm">✓</span>
+                                        <span className="text-xs font-bold mt-1">Payment Completed</span>
+                                        <span className="text-[10px] opacity-75 font-normal">Fully received & settled</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* 2. Bill Number */}
+                            <div>
+                                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5 flex items-center justify-between">
+                                    <span>2. Bill Number (Optional)</span>
+                                    {orderPaymentModal.bill_number && (
+                                        <span className="text-[10px] text-gray-400 font-normal">Current: {orderPaymentModal.bill_number}</span>
+                                    )}
+                                </label>
+                                <input
+                                    type="text"
+                                    placeholder="e.g. BILL-001 or Tax Invoice #"
+                                    value={paymentModalBillNo}
+                                    onChange={e => setPaymentModalBillNo(e.target.value)}
+                                    className="w-full border border-gray-300 rounded-xl px-3.5 py-2 text-sm font-mono font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
+                                />
+                                <p className="text-[11px] text-gray-400 mt-1">Associate this order with an official printed bill / invoice number.</p>
+                            </div>
+
+                            {/* 3. Received Amount (Optional) */}
+                            <div>
+                                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                                    3. Amount Received (₹)
+                                </label>
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    placeholder={`Total: ${parseFloat(orderPaymentModal.total_amount || 0).toFixed(2)}`}
+                                    value={paymentModalAmount}
+                                    onChange={e => setPaymentModalAmount(e.target.value)}
+                                    className="w-full border border-gray-300 rounded-xl px-3.5 py-2 text-sm font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
+                                />
+                            </div>
+
+                            <div className="flex gap-3 pt-3 border-t border-gray-100">
+                                <button
+                                    type="button"
+                                    onClick={() => setOrderPaymentModal(null)}
+                                    className="flex-1 px-4 py-2.5 border border-gray-200 rounded-xl text-xs font-bold text-gray-600 hover:bg-gray-50 transition-all cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={savingOrderPayment}
+                                    onClick={handleSaveOrderPayment}
+                                    className="flex-1 px-4 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-xl text-xs font-bold hover:opacity-90 transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                                >
+                                    {savingOrderPayment ? 'Saving...' : '✓ Save Changes'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {/* Custom Column Export Builder Modal */}
             {isExportModalOpen && (() => {
-                const rawExportItems = getRawExportItems(exportReportType);
-                const targetExportItems = getTargetExportItems(exportReportType);
+                // Collect combined raw and target items across all selectedReportTypes
+                const combinedRawItems = selectedReportTypes.flatMap(type =>
+                    getRawExportItems(type).map(item => ({ item, type }))
+                );
+                const combinedTargetItems = selectedReportTypes.flatMap(type =>
+                    getTargetExportItems(type).map(item => ({ item, type }))
+                );
 
-                // Deduplicate party names case-insensitively
+                // Deduplicate party names across selected report types
                 const partyMap = new Map();
-                rawExportItems.forEach(item => {
-                    const raw = getItemPartyName(item, exportReportType).trim();
+                combinedRawItems.forEach(({ item, type }) => {
+                    const raw = getItemPartyName(item, type).trim();
                     if (raw) {
                         const key = raw.toLowerCase();
                         if (!partyMap.has(key)) {
@@ -2456,10 +3230,10 @@ const Dashboard = () => {
                 });
                 const uniquePartyNames = Array.from(partyMap.values()).sort((a, b) => a.localeCompare(b));
 
-                // Deduplicate cities case-insensitively into uniform Title Case (e.g. sivakasi, SIVAKASI, SIvakasi -> Sivakasi in 1 place)
+                // Deduplicate cities across selected report types into uniform Title Case
                 const cityMap = new Map();
-                rawExportItems.forEach(item => {
-                    const city = getItemCity(item, exportReportType);
+                combinedRawItems.forEach(({ item, type }) => {
+                    const city = getItemCity(item, type);
                     if (city) {
                         const normalized = toTitleCase(city);
                         const key = normalized.toLowerCase();
@@ -2469,7 +3243,52 @@ const Dashboard = () => {
                     }
                 });
                 const uniqueCities = Array.from(cityMap.values()).sort((a, b) => a.localeCompare(b));
-                const isExportFilterActive = Boolean(exportCustomerFilter.trim() || exportCityFilter.trim());
+
+                // Extract unique months and counts across selected report types
+                const monthCounts = new Map();
+                combinedRawItems.forEach(({ item, type }) => {
+                    const itemDate = getItemDate(item, type);
+                    if (itemDate && itemDate.length >= 7) {
+                        const ym = itemDate.slice(0, 7);
+                        monthCounts.set(ym, (monthCounts.get(ym) || 0) + 1);
+                    }
+                });
+                const uniqueMonths = Array.from(monthCounts.keys()).sort().reverse();
+
+                // Extract unique dates and counts across selected report types
+                const dateCounts = new Map();
+                combinedRawItems.forEach(({ item, type }) => {
+                    const itemDate = getItemDate(item, type);
+                    if (itemDate && itemDate.length === 10) {
+                        dateCounts.set(itemDate, (dateCounts.get(itemDate) || 0) + 1);
+                    }
+                });
+                const uniqueDates = Array.from(dateCounts.keys()).sort().reverse();
+
+                const isDateFilterActive = exportDateFilterMode !== 'all' && Boolean(
+                    (exportDateFilterMode === 'month' && exportMonthFilter) ||
+                    (exportDateFilterMode === 'date' && exportSingleDateFilter) ||
+                    (exportDateFilterMode === 'range' && (exportStartDateFilter || exportEndDateFilter))
+                );
+                const isExportFilterActive = Boolean(exportCustomerFilter.trim() || exportCityFilter.trim() || isDateFilterActive);
+
+                const clearAllExportFilters = () => {
+                    setExportCustomerFilter('');
+                    setExportCityFilter('');
+                    setExportAddressFilter('');
+                    setExportDateFilterMode('all');
+                    setExportMonthFilter('');
+                    setExportSingleDateFilter('');
+                    setExportStartDateFilter('');
+                    setExportEndDateFilter('');
+                };
+
+                const totalTargetRecords = combinedTargetItems.length;
+                const totalRawRecords = combinedRawItems.length;
+
+                // Check if any selected type has 0 columns selected
+                const typesWithoutColumns = selectedReportTypes.filter(type => (selectedColumnsByType[type] || []).length === 0);
+                const isAnyColumnEmpty = typesWithoutColumns.length > 0;
 
                 return (
                     <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
@@ -2481,7 +3300,7 @@ const Dashboard = () => {
                                         <SlidersHorizontal size={20} className="text-primary" />
                                         <span>Custom Report & Column Export</span>
                                     </h2>
-                                    <p className="text-xs text-gray-500 mt-0.5">Filter with respect to City or Party; choose columns and download as PDF, Excel, or Word.</p>
+                                    <p className="text-xs text-gray-500 mt-0.5">Select multiple document types, customize columns for each type, and export a single combined PDF, Word, or Excel document.</p>
                                 </div>
                                 <button onClick={() => setIsExportModalOpen(false)} className="text-gray-400 hover:text-gray-600 p-1.5 rounded-lg hover:bg-gray-100">
                                     <X size={20} />
@@ -2489,85 +3308,406 @@ const Dashboard = () => {
                             </div>
 
                             <div className="p-6 overflow-y-auto space-y-5 flex-1 text-xs">
-                                {/* 1. Report Type Selector */}
+                                {/* 1. Report Type Multi-Selection with Checkboxes */}
                                 <div>
-                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">1. Select Report Type</label>
+                                    <div className="flex justify-between items-center mb-2">
+                                        <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider">
+                                            1. Select Document Types ({selectedReportTypes.length} Selected)
+                                        </label>
+                                        <div className="flex items-center space-x-2 text-[11px]">
+                                            <button
+                                                type="button"
+                                                onClick={() => setSelectedReportTypes(['invoices', 'received-invoices', 'quotations', 'orders'])}
+                                                className="text-primary hover:underline font-bold cursor-pointer"
+                                            >
+                                                Select All 4 Types
+                                            </button>
+                                            <span className="text-gray-300">|</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setSelectedReportTypes(['invoices']);
+                                                    setActiveColumnConfigType('invoices');
+                                                }}
+                                                className="text-gray-500 hover:underline font-bold cursor-pointer"
+                                            >
+                                                Reset to Sales Only
+                                            </button>
+                                        </div>
+                                    </div>
                                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                                        <button
-                                            type="button"
-                                            onClick={() => handleReportTypeChange('invoices')}
-                                            className={`p-3 rounded-xl border text-left flex flex-col justify-between transition-all ${exportReportType === 'invoices' ? 'bg-primary/10 border-primary text-primary font-bold shadow-xs' : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
-                                                }`}
-                                        >
-                                            <FileText size={18} className="mb-1.5" />
-                                            <span>Sales Invoices</span>
-                                            <span className="text-[10px] opacity-75 font-normal">({invoices.length} total)</span>
-                                        </button>
-
-                                        <button
-                                            type="button"
-                                            onClick={() => handleReportTypeChange('received-invoices')}
-                                            className={`p-3 rounded-xl border text-left flex flex-col justify-between transition-all ${exportReportType === 'received-invoices' ? 'bg-purple-100 border-purple-600 text-purple-800 font-bold shadow-xs' : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
-                                                }`}
-                                        >
-                                            <FileUp size={18} className="mb-1.5" />
-                                            <span>Received Invoices</span>
-                                            <span className="text-[10px] opacity-75 font-normal">({receivedInvoices.length} total)</span>
-                                        </button>
-
-                                        <button
-                                            type="button"
-                                            onClick={() => handleReportTypeChange('quotations')}
-                                            className={`p-3 rounded-xl border text-left flex flex-col justify-between transition-all ${exportReportType === 'quotations' ? 'bg-blue-100 border-blue-600 text-blue-800 font-bold shadow-xs' : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
-                                                }`}
-                                        >
-                                            <FileCheck size={18} className="mb-1.5" />
-                                            <span>Quotations</span>
-                                            <span className="text-[10px] opacity-75 font-normal">({quotations.length} total)</span>
-                                        </button>
-
-                                        <button
-                                            type="button"
-                                            onClick={() => handleReportTypeChange('orders')}
-                                            className={`p-3 rounded-xl border text-left flex flex-col justify-between transition-all ${exportReportType === 'orders' ? 'bg-amber-100 border-amber-600 text-amber-800 font-bold shadow-xs' : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
-                                                }`}
-                                        >
-                                            <ShoppingBag size={18} className="mb-1.5" />
-                                            <span>Order Forms</span>
-                                            <span className="text-[10px] opacity-75 font-normal">({orders.length} total)</span>
-                                        </button>
+                                        {[
+                                            { key: 'invoices', label: 'Sales Invoices', icon: FileText, count: invoices.length, activeBg: 'bg-primary/10 border-primary text-primary' },
+                                            { key: 'received-invoices', label: 'Received Invoices', icon: FileUp, count: receivedInvoices.length, activeBg: 'bg-purple-100 border-purple-600 text-purple-800' },
+                                            { key: 'quotations', label: 'Quotations', icon: FileCheck, count: quotations.length, activeBg: 'bg-blue-100 border-blue-600 text-blue-800' },
+                                            { key: 'orders', label: 'Order Forms', icon: ShoppingBag, count: orders.length, activeBg: 'bg-amber-100 border-amber-600 text-amber-800' }
+                                        ].map(item => {
+                                            const isChecked = selectedReportTypes.includes(item.key);
+                                            const colsCount = (selectedColumnsByType[item.key] || []).length;
+                                            const Icon = item.icon;
+                                            return (
+                                                <div
+                                                    key={item.key}
+                                                    onClick={() => toggleReportType(item.key)}
+                                                    className={`p-3 rounded-xl border text-left flex flex-col justify-between transition-all cursor-pointer select-none group relative ${isChecked ? `${item.activeBg} font-bold shadow-xs` : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+                                                        }`}
+                                                >
+                                                    <div className="flex items-start justify-between">
+                                                        <Icon size={18} className="mb-1.5" />
+                                                        <div className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${isChecked ? 'bg-primary border-primary text-white' : 'border-gray-300 bg-white'}`}>
+                                                            {isChecked && <Check size={12} strokeWidth={3} />}
+                                                        </div>
+                                                    </div>
+                                                    <div>
+                                                        <div className="font-bold text-xs">{item.label}</div>
+                                                        <div className="text-[10px] opacity-75 font-normal">({item.count} total)</div>
+                                                    </div>
+                                                    <div className="mt-2 pt-1.5 border-t border-black/10 flex items-center justify-between text-[10px]">
+                                                        <span className="font-semibold">{colsCount} cols</span>
+                                                        {isChecked && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    setActiveColumnConfigType(item.key);
+                                                                }}
+                                                                className={`text-[10px] font-bold underline cursor-pointer hover:opacity-80 ${activeColumnConfigType === item.key ? 'text-primary' : 'text-gray-500'}`}
+                                                            >
+                                                                {activeColumnConfigType === item.key ? 'Active' : 'Edit Cols'}
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
                                     </div>
                                 </div>
 
-                                {/* 2. Filter with respect to City or Party */}
+                                {/* 2. Filter by Date or Month */}
+                                <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100 space-y-3">
+                                    <div className="flex flex-wrap justify-between items-center gap-2">
+                                        <label className="text-xs font-bold text-gray-800 uppercase tracking-wider flex items-center space-x-1.5">
+                                            <Calendar size={14} className="text-primary" />
+                                            <span>2. Filter by Date or Month (Optional)</span>
+                                        </label>
+                                        {isDateFilterActive && (
+                                            <div className="flex items-center space-x-2">
+                                                <span className="text-[11px] px-2.5 py-0.5 rounded-full font-semibold bg-blue-100 text-blue-800 border border-blue-200">
+                                                    {exportDateFilterMode === 'month' && exportMonthFilter && `Month: ${formatMonthYear(exportMonthFilter)}`}
+                                                    {exportDateFilterMode === 'date' && exportSingleDateFilter && `Date: ${formatDate(exportSingleDateFilter)}`}
+                                                    {exportDateFilterMode === 'range' && (exportStartDateFilter || exportEndDateFilter) && `Range: ${formatDate(exportStartDateFilter) || 'Start'} to ${formatDate(exportEndDateFilter) || 'End'}`}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setExportDateFilterMode('all');
+                                                        setExportMonthFilter('');
+                                                        setExportSingleDateFilter('');
+                                                        setExportStartDateFilter('');
+                                                        setExportEndDateFilter('');
+                                                    }}
+                                                    className="text-[11px] text-rose-600 hover:text-rose-800 font-bold flex items-center space-x-1 hover:underline cursor-pointer"
+                                                    title="Reset date/month filter"
+                                                >
+                                                    <RotateCcw size={12} />
+                                                    <span>Reset Date/Month</span>
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Mode Selector Tabs */}
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-white rounded-xl border border-gray-200">
+                                        <button
+                                            type="button"
+                                            onClick={() => setExportDateFilterMode('all')}
+                                            className={`py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all text-center cursor-pointer ${
+                                                exportDateFilterMode === 'all'
+                                                    ? 'bg-primary text-white shadow-xs'
+                                                    : 'text-gray-600 hover:bg-gray-100'
+                                            }`}
+                                        >
+                                            All Dates
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setExportDateFilterMode('month');
+                                                if (!exportMonthFilter && uniqueMonths.length > 0) {
+                                                    setExportMonthFilter(uniqueMonths[0]);
+                                                }
+                                            }}
+                                            className={`py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all text-center cursor-pointer flex items-center justify-center space-x-1 ${
+                                                exportDateFilterMode === 'month'
+                                                    ? 'bg-primary text-white shadow-xs'
+                                                    : 'text-gray-600 hover:bg-gray-100'
+                                            }`}
+                                        >
+                                            <Calendar size={12} />
+                                            <span>By Month</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setExportDateFilterMode('date');
+                                                if (!exportSingleDateFilter && uniqueDates.length > 0) {
+                                                    setExportSingleDateFilter(uniqueDates[0]);
+                                                }
+                                            }}
+                                            className={`py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all text-center cursor-pointer flex items-center justify-center space-x-1 ${
+                                                exportDateFilterMode === 'date'
+                                                    ? 'bg-primary text-white shadow-xs'
+                                                    : 'text-gray-600 hover:bg-gray-100'
+                                            }`}
+                                        >
+                                            <Calendar size={12} />
+                                            <span>Particular Date</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setExportDateFilterMode('range')}
+                                            className={`py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all text-center cursor-pointer flex items-center justify-center space-x-1 ${
+                                                exportDateFilterMode === 'range'
+                                                    ? 'bg-primary text-white shadow-xs'
+                                                    : 'text-gray-600 hover:bg-gray-100'
+                                            }`}
+                                        >
+                                            <span>Date Range</span>
+                                        </button>
+                                    </div>
+
+                                    {/* Mode 1: Month Filter View */}
+                                    {exportDateFilterMode === 'month' && (
+                                        <div className="space-y-2 pt-1 animate-fadeIn">
+                                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                                <div className="flex-1">
+                                                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Select Month:</label>
+                                                    <input
+                                                        type="month"
+                                                        value={exportMonthFilter}
+                                                        onChange={(e) => setExportMonthFilter(e.target.value)}
+                                                        className="w-full bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs text-gray-800 font-medium focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary shadow-xs"
+                                                    />
+                                                </div>
+                                                {exportMonthFilter && (
+                                                    <div className="sm:self-end pb-0.5">
+                                                        <span className="text-[11px] bg-blue-100 text-blue-800 px-2.5 py-1.5 rounded-lg font-bold border border-blue-200 block text-center">
+                                                            {formatMonthYear(exportMonthFilter)}
+                                                        </span>
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            {/* Quick Month Pills from available records */}
+                                            {uniqueMonths.length > 0 && (
+                                                <div>
+                                                    <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">
+                                                        Available Months in Records:
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                                                        {uniqueMonths.map((ym) => {
+                                                            const count = monthCounts.get(ym) || 0;
+                                                            const isSelected = exportMonthFilter === ym;
+                                                            return (
+                                                                <button
+                                                                    key={ym}
+                                                                    type="button"
+                                                                    onClick={() => setExportMonthFilter(ym)}
+                                                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer flex items-center space-x-1 ${
+                                                                        isSelected
+                                                                            ? 'bg-blue-600 text-white font-bold shadow-xs'
+                                                                            : 'bg-white border border-gray-200 text-gray-700 hover:bg-blue-50'
+                                                                    }`}
+                                                                >
+                                                                    <span>{formatMonthYear(ym)}</span>
+                                                                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-white/20' : 'bg-gray-100 text-gray-600'}`}>
+                                                                        {count}
+                                                                    </span>
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {/* Mode 2: Particular Date Filter View */}
+                                    {exportDateFilterMode === 'date' && (
+                                        <div className="space-y-2 pt-1 animate-fadeIn">
+                                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                                <div className="flex-1">
+                                                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Select Particular Date:</label>
+                                                    <input
+                                                        type="date"
+                                                        value={exportSingleDateFilter}
+                                                        onChange={(e) => setExportSingleDateFilter(e.target.value)}
+                                                        className="w-full bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs text-gray-800 font-medium focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary shadow-xs"
+                                                    />
+                                                </div>
+                                                <div className="sm:self-end flex items-center gap-1.5 pb-0.5">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setExportSingleDateFilter(getTodayDateString())}
+                                                        className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-[11px] font-bold border border-gray-200 transition-all cursor-pointer"
+                                                    >
+                                                        Today
+                                                    </button>
+                                                    {exportSingleDateFilter && (
+                                                        <span className="text-[11px] bg-blue-100 text-blue-800 px-2.5 py-1.5 rounded-lg font-bold border border-blue-200">
+                                                            {formatDate(exportSingleDateFilter)}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            {/* Quick Date Pills from available records */}
+                                            {uniqueDates.length > 0 && (
+                                                <div>
+                                                    <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">
+                                                        Recent Dates in Records:
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                                                        {uniqueDates.slice(0, 10).map((dStr) => {
+                                                            const count = dateCounts.get(dStr) || 0;
+                                                            const isSelected = exportSingleDateFilter === dStr;
+                                                            return (
+                                                                <button
+                                                                    key={dStr}
+                                                                    type="button"
+                                                                    onClick={() => setExportSingleDateFilter(dStr)}
+                                                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer flex items-center space-x-1 ${
+                                                                        isSelected
+                                                                            ? 'bg-blue-600 text-white font-bold shadow-xs'
+                                                                            : 'bg-white border border-gray-200 text-gray-700 hover:bg-blue-50'
+                                                                    }`}
+                                                                >
+                                                                    <span>{formatDate(dStr)}</span>
+                                                                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-white/20' : 'bg-gray-100 text-gray-600'}`}>
+                                                                        {count}
+                                                                    </span>
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {/* Mode 3: Date Range Filter View */}
+                                    {exportDateFilterMode === 'range' && (
+                                        <div className="space-y-2 pt-1 animate-fadeIn">
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                <div>
+                                                    <label className="block text-[11px] font-bold text-gray-700 mb-1">From Date:</label>
+                                                    <input
+                                                        type="date"
+                                                        value={exportStartDateFilter}
+                                                        onChange={(e) => setExportStartDateFilter(e.target.value)}
+                                                        className="w-full bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs text-gray-800 font-medium focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary shadow-xs"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-[11px] font-bold text-gray-700 mb-1">To Date:</label>
+                                                    <input
+                                                        type="date"
+                                                        value={exportEndDateFilter}
+                                                        onChange={(e) => setExportEndDateFilter(e.target.value)}
+                                                        className="w-full bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs text-gray-800 font-medium focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary shadow-xs"
+                                                    />
+                                                </div>
+                                            </div>
+                                            {/* Quick shortcuts for Range */}
+                                            <div className="flex flex-wrap gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const today = getTodayDateString();
+                                                        setExportStartDateFilter(today);
+                                                        setExportEndDateFilter(today);
+                                                    }}
+                                                    className="px-2 py-0.5 bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 rounded text-[10px] font-medium cursor-pointer"
+                                                >
+                                                    Today
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const now = new Date();
+                                                        const y = now.getFullYear();
+                                                        const m = String(now.getMonth() + 1).padStart(2, '0');
+                                                        const start = `${y}-${m}-01`;
+                                                        const endDay = new Date(y, now.getMonth() + 1, 0).getDate();
+                                                        const end = `${y}-${m}-${String(endDay).padStart(2, '0')}`;
+                                                        setExportStartDateFilter(start);
+                                                        setExportEndDateFilter(end);
+                                                    }}
+                                                    className="px-2 py-0.5 bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 rounded text-[10px] font-medium cursor-pointer"
+                                                >
+                                                    This Month
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const now = new Date();
+                                                        const lastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+                                                        const y = lastMonth.getFullYear();
+                                                        const m = String(lastMonth.getMonth() + 1).padStart(2, '0');
+                                                        const start = `${y}-${m}-01`;
+                                                        const endDay = new Date(y, lastMonth.getMonth() + 1, 0).getDate();
+                                                        const end = `${y}-${m}-${String(endDay).padStart(2, '0')}`;
+                                                        setExportStartDateFilter(start);
+                                                        setExportEndDateFilter(end);
+                                                    }}
+                                                    className="px-2 py-0.5 bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 rounded text-[10px] font-medium cursor-pointer"
+                                                >
+                                                    Last Month
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const now = new Date();
+                                                        const end = getTodayDateString();
+                                                        const past = new Date(now.getTime() - (30 * 24 * 60 * 60 * 1000));
+                                                        const start = toYYYYMMDD(past);
+                                                        setExportStartDateFilter(start);
+                                                        setExportEndDateFilter(end);
+                                                    }}
+                                                    className="px-2 py-0.5 bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 rounded text-[10px] font-medium cursor-pointer"
+                                                >
+                                                    Last 30 Days
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* 3. Filter with respect to City or Party */}
                                 <div className="bg-indigo-50/50 p-4 rounded-xl border border-indigo-100 space-y-3">
                                     <div className="flex flex-wrap justify-between items-center gap-2">
                                         <label className="text-xs font-bold text-gray-800 uppercase tracking-wider flex items-center space-x-1.5">
                                             <Filter size={14} className="text-primary" />
-                                            <span>2. Filter with Respect to City or Party (Optional)</span>
+                                            <span>3. Filter with Respect to City or Party (Optional)</span>
                                         </label>
                                         <div className="flex items-center space-x-2">
-                                            <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${targetExportItems.length === 0
+                                            <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${totalTargetRecords === 0
                                                 ? 'bg-rose-100 text-rose-700 border border-rose-200'
                                                 : isExportFilterActive
                                                     ? 'bg-primary text-white shadow-xs'
                                                     : 'bg-gray-200 text-gray-700'
                                                 }`}>
-                                                {targetExportItems.length} of {rawExportItems.length} records matching
+                                                {totalTargetRecords} of {totalRawRecords} records matching
                                             </span>
                                             {isExportFilterActive && (
                                                 <button
                                                     type="button"
-                                                    onClick={() => {
-                                                        setExportCustomerFilter('');
-                                                        setExportCityFilter('');
-                                                        setExportAddressFilter('');
-                                                    }}
+                                                    onClick={clearAllExportFilters}
                                                     className="text-[11px] text-rose-600 hover:text-rose-800 font-bold flex items-center space-x-1 hover:underline cursor-pointer"
                                                     title="Reset all filters"
                                                 >
                                                     <RotateCcw size={12} />
-                                                    <span>Clear Filters</span>
+                                                    <span>Clear All Filters</span>
                                                 </button>
                                             )}
                                         </div>
@@ -2587,12 +3727,12 @@ const Dashboard = () => {
                                                     className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${!exportCityFilter ? 'bg-primary text-white font-bold shadow-xs' : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-100'
                                                         }`}
                                                 >
-                                                    All Cities ({rawExportItems.length})
+                                                    All Cities ({totalRawRecords})
                                                 </button>
                                                 {uniqueCities.map((cityName, idx) => {
-                                                    const count = rawExportItems.filter(item => {
-                                                        const c = getItemCity(item, exportReportType).toLowerCase();
-                                                        const a = getItemAddress(item, exportReportType).toLowerCase();
+                                                    const count = combinedRawItems.filter(({ item, type }) => {
+                                                        const c = getItemCity(item, type).toLowerCase();
+                                                        const a = getItemAddress(item, type).toLowerCase();
                                                         return c.includes(cityName.toLowerCase()) || a.includes(cityName.toLowerCase());
                                                     }).length;
                                                     const isSelected = exportCityFilter.trim().toLowerCase() === cityName.toLowerCase();
@@ -2651,7 +3791,7 @@ const Dashboard = () => {
                                         <div>
                                             <label className="block text-[11px] font-bold text-gray-700 mb-1 flex items-center space-x-1">
                                                 <User size={13} className="text-indigo-600" />
-                                                <span>{exportReportType === 'received-invoices' ? 'Vendor Name' : 'Customer Name'}</span>
+                                                <span>Filter by Party / Customer / Vendor</span>
                                             </label>
                                             <div className="relative">
                                                 <input
@@ -2659,7 +3799,7 @@ const Dashboard = () => {
                                                     list="export-customer-options"
                                                     value={exportCustomerFilter}
                                                     onChange={(e) => setExportCustomerFilter(e.target.value)}
-                                                    placeholder={exportReportType === 'received-invoices' ? 'Type or select vendor...' : 'Type or select customer...'}
+                                                    placeholder="Type or select party/customer/vendor..."
                                                     className="w-full bg-white border border-gray-300 rounded-lg pl-3 pr-7 py-2 text-xs text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary shadow-xs"
                                                 />
                                                 {exportCustomerFilter && (
@@ -2667,7 +3807,7 @@ const Dashboard = () => {
                                                         type="button"
                                                         onClick={() => setExportCustomerFilter('')}
                                                         className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-0.5 rounded cursor-pointer"
-                                                        title="Clear customer"
+                                                        title="Clear party filter"
                                                     >
                                                         <X size={13} />
                                                     </button>
@@ -2681,32 +3821,32 @@ const Dashboard = () => {
                                         </div>
                                     </div>
 
-                                    {targetExportItems.length === 0 && (
+                                    {totalTargetRecords === 0 && (
                                         <div className="bg-amber-50 border border-amber-200 text-amber-800 text-[11px] p-2.5 rounded-lg flex items-center space-x-2">
                                             <AlertCircle size={14} className="shrink-0 text-amber-600" />
-                                            <span>No records match this city or customer filter. Change or clear the filter to export records.</span>
+                                            <span>No records match the selected date, month, city, or party filters across the selected document types. Change or clear filters to view and export records.</span>
                                         </div>
                                     )}
                                 </div>
 
-                                {/* 3. Column Selection */}
+                                {/* 4. Column Selection with Document Type Sub-Tabs */}
                                 <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 space-y-3">
-                                    <div className="flex justify-between items-center">
+                                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
                                         <label className="text-xs font-bold text-gray-700 uppercase tracking-wider">
-                                            3. Choose Columns / Details to Include ({selectedColumns.length} selected)
+                                            4. Choose Columns for Document Types
                                         </label>
                                         <div className="flex space-x-2 text-[11px]">
                                             <button
                                                 type="button"
-                                                onClick={selectAllColumns}
+                                                onClick={() => selectAllColumnsForType(activeColumnConfigType)}
                                                 className="text-primary hover:underline font-bold cursor-pointer"
                                             >
-                                                Select All
+                                                Select All ({TYPE_LABELS[activeColumnConfigType]})
                                             </button>
                                             <span className="text-gray-300">|</span>
                                             <button
                                                 type="button"
-                                                onClick={deselectAllColumns}
+                                                onClick={() => deselectAllColumnsForType(activeColumnConfigType)}
                                                 className="text-gray-500 hover:underline font-bold cursor-pointer"
                                             >
                                                 Deselect All
@@ -2714,15 +3854,49 @@ const Dashboard = () => {
                                         </div>
                                     </div>
 
+                                    {/* Document Type Switcher Tabs for column config */}
+                                    {selectedReportTypes.length > 1 && (
+                                        <div className="flex flex-wrap gap-1.5 p-1 bg-white rounded-xl border border-gray-200">
+                                            {selectedReportTypes.map(type => {
+                                                const isCurrentTab = activeColumnConfigType === type;
+                                                const colCount = (selectedColumnsByType[type] || []).length;
+                                                return (
+                                                    <button
+                                                        key={type}
+                                                        type="button"
+                                                        onClick={() => setActiveColumnConfigType(type)}
+                                                        className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${isCurrentTab
+                                                            ? 'bg-primary text-white shadow-xs'
+                                                            : 'text-gray-600 hover:bg-gray-100'
+                                                            }`}
+                                                    >
+                                                        <span>{TYPE_LABELS[type]}</span>
+                                                        <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${isCurrentTab ? 'bg-white/20 text-white' : 'bg-gray-150 text-gray-600'}`}>
+                                                            {colCount} cols
+                                                        </span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+
+                                    {/* Active type configuration status */}
+                                    <div className="flex items-center justify-between text-[11px] font-bold text-gray-600 px-1">
+                                        <span>Selecting columns for: <strong className="text-primary">{TYPE_LABELS[activeColumnConfigType]}</strong></span>
+                                        <span className="text-gray-400 font-normal">({(selectedColumnsByType[activeColumnConfigType] || []).length} columns active)</span>
+                                    </div>
+
+                                    {/* Column checkboxes for activeColumnConfigType */}
                                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 bg-white p-3.5 rounded-lg border border-gray-200 max-h-52 overflow-y-auto">
-                                        {(COLUMN_CONFIGS[exportReportType] || []).map(col => {
-                                            const isChecked = selectedColumns.includes(col.key);
+                                        {(COLUMN_CONFIGS[activeColumnConfigType] || []).map(col => {
+                                            const currentCols = selectedColumnsByType[activeColumnConfigType] || [];
+                                            const isChecked = currentCols.includes(col.key);
                                             return (
                                                 <label key={col.key} className="flex items-center space-x-2 text-xs text-gray-800 cursor-pointer hover:bg-gray-50 p-1.5 rounded-md transition-colors">
                                                     <input
                                                         type="checkbox"
                                                         checked={isChecked}
-                                                        onChange={() => toggleColumn(col.key)}
+                                                        onChange={() => toggleColumnForType(activeColumnConfigType, col.key)}
                                                         className="w-4 h-4 rounded text-primary focus:ring-primary cursor-pointer"
                                                     />
                                                     <span className={isChecked ? 'font-bold text-gray-900' : 'text-gray-600'}>{col.label}</span>
@@ -2730,6 +3904,12 @@ const Dashboard = () => {
                                             );
                                         })}
                                     </div>
+
+                                    {isAnyColumnEmpty && (
+                                        <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2 font-medium">
+                                            ⚠️ Please select at least one column for: <strong>{typesWithoutColumns.map(t => TYPE_LABELS[t]).join(', ')}</strong>
+                                        </div>
+                                    )}
                                 </div>
                             </div>
 
@@ -2748,36 +3928,36 @@ const Dashboard = () => {
                                     <button
                                         type="button"
                                         onClick={handleRunExportExcel}
-                                        disabled={selectedColumns.length === 0 || targetExportItems.length === 0}
+                                        disabled={isAnyColumnEmpty || totalTargetRecords === 0}
                                         className="flex-1 sm:flex-initial bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-1.5 shadow-sm transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-                                        title="Download as formatted Excel spreadsheet (.xls)"
+                                        title="Download as single formatted Excel spreadsheet (.xls)"
                                     >
                                         <FileSpreadsheet size={16} />
-                                        <span>Download Excel ({targetExportItems.length})</span>
+                                        <span>Download Excel ({totalTargetRecords})</span>
                                     </button>
 
                                     {/* Export Word Button */}
                                     <button
                                         type="button"
                                         onClick={handleRunExportWord}
-                                        disabled={selectedColumns.length === 0 || targetExportItems.length === 0}
+                                        disabled={isAnyColumnEmpty || totalTargetRecords === 0}
                                         className="flex-1 sm:flex-initial bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-1.5 shadow-sm transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-                                        title="Download as Microsoft Word document (.doc)"
+                                        title="Download as single Microsoft Word document (.doc)"
                                     >
                                         <FileText size={16} />
-                                        <span>Download Word ({targetExportItems.length})</span>
+                                        <span>Download Word ({totalTargetRecords})</span>
                                     </button>
 
                                     {/* Export PDF Button */}
                                     <button
                                         type="button"
                                         onClick={handleRunExportPDF}
-                                        disabled={generatingPdf || selectedColumns.length === 0 || targetExportItems.length === 0}
+                                        disabled={generatingPdf || isAnyColumnEmpty || totalTargetRecords === 0}
                                         className="flex-1 sm:flex-initial bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-1.5 shadow-sm transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-                                        title="Download as PDF Report (.pdf)"
+                                        title="Download as single combined PDF Report (.pdf)"
                                     >
                                         {generatingPdf ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-                                        <span>Download PDF ({targetExportItems.length})</span>
+                                        <span>Download PDF ({totalTargetRecords})</span>
                                     </button>
                                 </div>
                             </div>

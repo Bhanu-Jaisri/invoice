@@ -179,6 +179,7 @@ router.post('/', async (req, res) => {
 
         const {
             order_number,
+            bill_number,
             customer_name,
             customer_email,
             customer_mobile,
@@ -268,7 +269,7 @@ router.post('/', async (req, res) => {
 
         const parentResult = await db.query(
             `INSERT INTO orders (
-                order_number, customer_name, customer_email, customer_mobile, gstin, customer_address, customer_state,
+                order_number, bill_number, customer_name, customer_email, customer_mobile, gstin, customer_address, customer_state,
                 order_date, item_type, hsn_sac, quantity, unit, price_per_unit, gst_rate, 
                 subtotal, cgst_amount, sgst_amount, igst_amount, total_amount, has_gst, user_id,
                 size, slip_number, if_spl, bottom_color, top_color, sheeter, source_quotation_id,
@@ -276,10 +277,10 @@ router.post('/', async (req, res) => {
                 queries, payment_status, payment_amount, advance_amount, second_payment_amount, payment_history
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-                $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38
+                $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39
             ) RETURNING id`,
             [
-                order_number, customer_name, customer_email, customer_mobile, gstin, customer_address, customer_state || '',
+                order_number, bill_number ? String(bill_number).trim() : null, customer_name, customer_email, customer_mobile, gstin, customer_address, customer_state || '',
                 order_date, item_type, hsn_sac, quantity, unit, price_per_unit, gst_rate,
                 parseFloat(subtotal), finalCgst, finalSgst, finalIgst, parseFloat(total_amount), isGst, req.userId,
                 size, slip_number, if_spl, bottom_color, top_color, sheeter, source_quotation_id || null,
@@ -354,6 +355,7 @@ router.put('/:id', async (req, res) => {
 
         const {
             order_number,
+            bill_number,
             customer_name,
             customer_email,
             customer_mobile,
@@ -452,16 +454,16 @@ router.put('/:id', async (req, res) => {
 
         await db.query(
             `UPDATE orders SET
-                order_number = $1, customer_name = $2, customer_email = $3, customer_mobile = $4, gstin = $5, 
-                customer_address = $6, customer_state = $7, order_date = $8, item_type = $9, hsn_sac = $10, 
-                quantity = $11, unit = $12, price_per_unit = $13, gst_rate = $14, subtotal = $15, 
-                cgst_amount = $16, sgst_amount = $17, igst_amount = $18, total_amount = $19, has_gst = $20,
-                size = $21, slip_number = $22, if_spl = $23, bottom_color = $24, top_color = $25, sheeter = $26,
-                source_quotation_id = $27, approval_status = $28, delivery_status = $29, calendars_delivered = $30, slips_delivered = $31,
-                queries = $32, payment_status = $33, payment_amount = $34, advance_amount = $35, second_payment_amount = $36, payment_history = $37
-             WHERE id = $38 AND user_id = $39`,
+                order_number = $1, bill_number = $2, customer_name = $3, customer_email = $4, customer_mobile = $5, gstin = $6, 
+                customer_address = $7, customer_state = $8, order_date = $9, item_type = $10, hsn_sac = $11, 
+                quantity = $12, unit = $13, price_per_unit = $14, gst_rate = $15, subtotal = $16, 
+                cgst_amount = $17, sgst_amount = $18, igst_amount = $19, total_amount = $20, has_gst = $21,
+                size = $22, slip_number = $23, if_spl = $24, bottom_color = $25, top_color = $26, sheeter = $27,
+                source_quotation_id = $28, approval_status = $29, delivery_status = $30, calendars_delivered = $31, slips_delivered = $32,
+                queries = $33, payment_status = $34, payment_amount = $35, advance_amount = $36, second_payment_amount = $37, payment_history = $38
+             WHERE id = $39 AND user_id = $40`,
             [
-                order_number, customer_name, customer_email, customer_mobile || null, gstin || null,
+                order_number, bill_number ? String(bill_number).trim() : null, customer_name, customer_email, customer_mobile || null, gstin || null,
                 customer_address || null, customer_state || null, order_date, item_type, hsn_sac,
                 quantity, unit, price_per_unit, gst_rate, parseFloat(subtotal),
                 finalCgst, finalSgst, finalIgst, parseFloat(total_amount), isGst,
@@ -546,6 +548,71 @@ router.patch('/:id/delivery', async (req, res) => {
         );
 
         res.json({ message: 'Delivery status updated successfully' });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: 'Server error: ' + err.message });
+    }
+});
+
+// Update payment status, payment amount, and bill number from dashboard
+router.patch('/:id/payment', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const { payment_status, payment_amount, bill_number } = req.body;
+
+        const checkRes = await db.query(
+            'SELECT id, total_amount, cgst_amount, sgst_amount, igst_amount, has_gst FROM orders WHERE id = $1 AND user_id = $2',
+            [id, req.userId]
+        );
+        if (checkRes.rows.length === 0) {
+            return res.status(404).json({ error: 'Order not found' });
+        }
+
+        const updates = [];
+        const values = [];
+        let idx = 1;
+
+        if (payment_status !== undefined) {
+            updates.push(`payment_status = $${idx++}`);
+            values.push(payment_status);
+        }
+        if (payment_amount !== undefined) {
+            updates.push(`payment_amount = $${idx++}`);
+            values.push(parseFloat(payment_amount || 0));
+        }
+        if (bill_number !== undefined) {
+            updates.push(`bill_number = $${idx++}`);
+            values.push(bill_number ? String(bill_number).trim() : null);
+        }
+
+        if (updates.length > 0) {
+            values.push(id, req.userId);
+            await db.query(
+                `UPDATE orders SET ${updates.join(', ')} WHERE id = $${idx++} AND user_id = $${idx++}`,
+                values
+            );
+        }
+
+        res.json({ message: 'Order payment and bill number updated successfully' });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: 'Server error: ' + err.message });
+    }
+});
+
+// Update bill number
+router.patch('/:id/bill-number', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const { bill_number } = req.body;
+        const result = await db.query(
+            'UPDATE orders SET bill_number = $1 WHERE id = $2 AND user_id = $3 RETURNING id, bill_number',
+            [bill_number && String(bill_number).trim() !== '' ? String(bill_number).trim() : null, id, req.userId]
+        );
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'Order not found' });
+        }
+        res.json({ message: 'Bill number updated successfully', bill_number: result.rows[0].bill_number });
     } catch (err) {
         console.error(err);
         res.status(500).json({ error: 'Server error: ' + err.message });

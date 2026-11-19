@@ -12,6 +12,7 @@ const CreateOrder = () => {
     const [loading, setLoading] = useState(false);
     const [formData, setFormData] = useState({
         order_number: '',
+        bill_number: '',
         customer_name: '',
         customer_email: '',
         customer_mobile: '',
@@ -153,6 +154,7 @@ const CreateOrder = () => {
                     }
                     setFormData({
                         order_number: data.order_number || '',
+                        bill_number: data.bill_number || '',
                         customer_name: data.customer_name || '',
                         customer_email: data.customer_email || '',
                         customer_mobile: data.customer_mobile || '',
@@ -268,6 +270,7 @@ const CreateOrder = () => {
                         customer_address: data.customer_address || '',
                         customer_state: data.customer_state || '',
                         order_date: new Date().toISOString().split('T')[0],
+                        bill_number: '',
                         source_quotation_id: parseInt(fromQuotationId, 10),
                         approval_status: data.approval_status || 'Pending',
                         delivery_status: data.delivery_status || 'Not Delivered',
@@ -599,6 +602,7 @@ const CreateOrder = () => {
 
         const payload = {
             ...formData,
+            bill_number: formData.bill_number && formData.bill_number.trim() ? formData.bill_number.trim() : null,
             has_gst: formData.has_gst,
             payment_history: paymentHistory,
             payment_amount: computedPaid,
@@ -648,16 +652,29 @@ const CreateOrder = () => {
                         <h2 className="text-xl font-bold text-gray-800">{id ? 'Edit Order Details' : 'Generate New Order'}</h2>
                         <p className="text-sm text-gray-500">Provide customer details and add item sets to generate order form.</p>
                     </div>
-                    <div className="text-right shrink-0">
-                        <label className="text-xs text-gray-400 font-bold block mb-1">Order Number</label>
-                        <input
-                            name="order_number"
-                            type="text"
-                            className="text-sm font-bold text-primary border border-gray-300 rounded-lg px-3 py-1.5 focus:ring-2 focus:ring-primary focus:border-transparent outline-none transition-all text-right w-52"
-                            placeholder="e.g. OD/15102026/01"
-                            value={formData.order_number}
-                            onChange={handleFormChange}
-                        />
+                    <div className="flex flex-wrap items-center justify-end gap-3 shrink-0">
+                        <div className="text-right">
+                            <label className="text-xs text-gray-400 font-bold block mb-1">Order Number</label>
+                            <input
+                                name="order_number"
+                                type="text"
+                                className="text-sm font-bold text-primary border border-gray-300 rounded-lg px-3 py-1.5 focus:ring-2 focus:ring-primary focus:border-transparent outline-none transition-all text-right w-48"
+                                placeholder="e.g. OD/15102026/01"
+                                value={formData.order_number}
+                                onChange={handleFormChange}
+                            />
+                        </div>
+                        <div className="text-right">
+                            <label className="text-xs text-gray-400 font-bold block mb-1">Bill Number</label>
+                            <input
+                                name="bill_number"
+                                type="text"
+                                className="text-sm font-bold text-gray-800 font-mono border border-gray-300 rounded-lg px-3 py-1.5 focus:ring-2 focus:ring-primary focus:border-transparent outline-none transition-all text-right w-36"
+                                placeholder="Optional"
+                                value={formData.bill_number}
+                                onChange={handleFormChange}
+                            />
+                        </div>
                     </div>
                 </div>
 
@@ -776,7 +793,7 @@ const CreateOrder = () => {
                         </div>
 
                         <div>
-                            <label className="block text-xs font-semibold text-gray-500 mb-1">Order Date</label>
+                            <label className="block text-xs font-semibold text-gray-500 mb-1">Order Date *</label>
                             <div className="relative">
                                 <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-405">
                                     <FileText size={16} />
@@ -787,6 +804,23 @@ const CreateOrder = () => {
                                     type="date"
                                     className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary focus:border-transparent outline-none transition-all"
                                     value={formData.order_date}
+                                    onChange={handleFormChange}
+                                />
+                            </div>
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-500 mb-1">Bill Number (Optional)</label>
+                            <div className="relative">
+                                <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-405">
+                                    <FileText size={16} />
+                                </span>
+                                <input
+                                    name="bill_number"
+                                    type="text"
+                                    className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary focus:border-transparent outline-none transition-all font-mono"
+                                    placeholder="e.g. BILL-001"
+                                    value={formData.bill_number}
                                     onChange={handleFormChange}
                                 />
                             </div>
@@ -918,13 +952,13 @@ const CreateOrder = () => {
 
                                      {item.item_category === 'Other' && (
                                         <div className="md:col-span-2">
-                                            <label className="block text-xs font-semibold text-gray-500 mb-1">Specify Details * (Type or select product)</label>
+                                            <label className="block text-xs font-semibold text-gray-500 mb-1">Product / Item Name * (Type or select product)</label>
                                             <input
                                                 required
                                                 type="text"
                                                 list="order-product-suggestions"
                                                 className="w-full px-4 py-2 border border-gray-300 rounded-xl outline-none transition-all text-sm font-semibold"
-                                                placeholder="Enter item name or select saved product"
+                                                placeholder="Enter product name (e.g. Pamphlet, Banner, Letterhead...)"
                                                 value={item.custom_item_type}
                                                 onChange={(e) => handleItemChange(index, 'custom_item_type', e.target.value)}
                                             />
@@ -1197,13 +1231,21 @@ const CreateOrder = () => {
                                     )}
                                 </div>
 
-                                {/* Details Box (Optional) */}
-                                <div>
-                                    <label className="block text-xs font-semibold text-gray-500 mb-1">Details (Optional)</label>
+                                {/* Details Box (Optional) - Available for all item categories */}
+                                <div className="bg-white p-3.5 rounded-xl border border-gray-200 space-y-1.5 shadow-2xs">
+                                    <div className="flex justify-between items-center">
+                                        <label className="block text-xs font-bold text-gray-700 flex items-center gap-1.5">
+                                            <FileText size={13} className="text-primary" />
+                                            <span>Item Details / Specifications</span>
+                                        </label>
+                                        <span className="text-[10px] font-bold text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full uppercase tracking-wider">
+                                            Optional
+                                        </span>
+                                    </div>
                                     <textarea
                                         rows={2}
-                                        className="w-full px-4 py-2 border border-gray-300 rounded-xl outline-none text-sm focus:border-primary transition-all resize-y"
-                                        placeholder="Add any extra specifications, instructions, or item details (optional)..."
+                                        className="w-full px-3 py-2 border border-gray-200 rounded-lg outline-none text-xs text-gray-800 placeholder-gray-400 focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all resize-y"
+                                        placeholder="Add any extra specifications, size notes, paper quality, binding details, or custom instructions (optional to fill)..."
                                         value={item.details || ''}
                                         onChange={(e) => handleItemChange(index, 'details', e.target.value)}
                                     />

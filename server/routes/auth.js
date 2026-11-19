@@ -164,7 +164,12 @@ router.put('/profile', async (req, res) => {
                 account_name = $10,
                 account_no = $11,
                 ifsc_code = $12,
-                terms_conditions = $13
+                terms_conditions = $13,
+                office_bank_name = $8,
+                office_bank_branch = $9,
+                office_bank_acc_name = $10,
+                office_bank_acc_no = $11,
+                office_bank_ifsc = $12
              WHERE id = $14 
              RETURNING id, username, office_name, office_address, office_gstin, office_email, office_mobile, office_state, office_theme, bank_name, bank_branch, account_name, account_no, ifsc_code, terms_conditions`,
             [

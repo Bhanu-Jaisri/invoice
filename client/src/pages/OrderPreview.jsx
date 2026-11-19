@@ -299,6 +299,12 @@ const OrderPreview = () => {
                             <span className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider">Order Number</span>
                             <span className="text-lg font-black text-primary leading-tight">{order.order_number}</span>
                         </div>
+                        {order.bill_number && (
+                            <div className="border-t border-gray-200 py-1">
+                                <span className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider">Bill Number</span>
+                                <span className="text-xs font-bold text-gray-800 font-mono leading-tight">{order.bill_number}</span>
+                            </div>
+                        )}
                         <div className="border-t border-gray-200 pt-1.5">
                             <span className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider">Order Date</span>
                             <span className="text-xs font-bold text-gray-700 leading-tight">{formatDate(order.order_date)}</span>

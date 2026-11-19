@@ -300,6 +300,46 @@ const initDb = async () => {
     `);
 
     // ALTER migrations for existing database tables
+    await runQuery('Ensure users bank columns and backfill', `
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS bank_name TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS bank_branch TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS account_name TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS account_no TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS ifsc_code TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_conditions TEXT;
+        UPDATE users SET 
+            bank_name = COALESCE(bank_name, office_bank_name),
+            bank_branch = COALESCE(bank_branch, office_bank_branch),
+            account_name = COALESCE(account_name, office_bank_acc_name),
+            account_no = COALESCE(account_no, office_bank_acc_no),
+            ifsc_code = COALESCE(ifsc_code, office_bank_ifsc)
+        WHERE bank_name IS NULL;
+    `);
+
+    await runQuery('Ensure customers billing_address and backfill', `
+        ALTER TABLE customers ADD COLUMN IF NOT EXISTS billing_address TEXT;
+        UPDATE customers SET billing_address = COALESCE(billing_address, address) WHERE billing_address IS NULL;
+    `);
+
+    await runQuery('Ensure products gst_rate', `
+        ALTER TABLE products ADD COLUMN IF NOT EXISTS gst_rate DECIMAL(5, 2) DEFAULT 18;
+        UPDATE products SET gst_rate = 18 WHERE gst_rate IS NULL;
+    `);
+
+    await runQuery('Ensure received_invoices vendor and file columns and backfill', `
+        ALTER TABLE received_invoices ADD COLUMN IF NOT EXISTS vendor_name VARCHAR(255);
+        ALTER TABLE received_invoices ADD COLUMN IF NOT EXISTS has_gst BOOLEAN DEFAULT TRUE;
+        ALTER TABLE received_invoices ADD COLUMN IF NOT EXISTS gst_amount DECIMAL(12, 2) DEFAULT 0.00;
+        ALTER TABLE received_invoices ADD COLUMN IF NOT EXISTS gst_rate DECIMAL(5, 2) DEFAULT 18.00;
+        ALTER TABLE received_invoices ADD COLUMN IF NOT EXISTS file_path VARCHAR(500);
+        ALTER TABLE received_invoices ADD COLUMN IF NOT EXISTS original_filename VARCHAR(255);
+        UPDATE received_invoices SET
+            vendor_name = COALESCE(vendor_name, company_name),
+            has_gst = CASE WHEN gst_type = 'Without GST' THEN FALSE ELSE TRUE END,
+            original_filename = COALESCE(original_filename, file_name)
+        WHERE vendor_name IS NULL OR original_filename IS NULL;
+    `);
+
     await runQuery('Add advance_amount & second_payment_amount & payment_history to quotations', `
         ALTER TABLE quotations ADD COLUMN IF NOT EXISTS advance_amount DECIMAL(10, 2) DEFAULT 0;
         ALTER TABLE quotations ADD COLUMN IF NOT EXISTS second_payment_amount DECIMAL(10, 2) DEFAULT 0;
@@ -310,6 +350,7 @@ const initDb = async () => {
         ALTER TABLE orders ADD COLUMN IF NOT EXISTS second_payment_amount DECIMAL(10, 2) DEFAULT 0;
         ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_history TEXT;
         ALTER TABLE orders ADD COLUMN IF NOT EXISTS has_gst BOOLEAN DEFAULT TRUE;
+        ALTER TABLE orders ADD COLUMN IF NOT EXISTS bill_number TEXT;
         ALTER TABLE order_items ADD COLUMN IF NOT EXISTS details TEXT;
         ALTER TABLE order_items ALTER COLUMN quantity DROP NOT NULL;
         ALTER TABLE order_items ALTER COLUMN price_per_unit DROP NOT NULL;

@@ -286,6 +286,256 @@ export const exportReportToExcel = ({
 };
 
 /**
+ * Exports multiple sections (e.g. Sales Invoices, Received Invoices, Quotations, Orders)
+ * into a single unified Excel spreadsheet (.xls).
+ * Each section is rendered with its own independent table and column set.
+ */
+export const exportMultiReportToExcel = ({
+    title = 'CONSOLIDATED REPORT',
+    company = {},
+    filterNotes = [],
+    sections = [], // Array of { title, headers, rows }
+    filename = 'Consolidated_Report'
+}) => {
+    const officeName = company.name || 'NRG JAISRI PRINTERS';
+    const officeAddress = company.address || '';
+    const officeGstin = company.gstin || '';
+    const officeMobile = company.mobile || '';
+
+    const filterText = filterNotes.length > 0 ? `Filters: ${filterNotes.join(' | ')}` : '';
+    const totalRecordsAll = sections.reduce((acc, s) => acc + (s.rows ? s.rows.length : 0), 0);
+
+    const sectionsHtml = sections.map((sec) => {
+        const ths = sec.headers.map(h => `
+            <th style="background-color: #0923b5; color: #ffffff; font-weight: bold; border: 1px solid #0923b5; padding: 6px 10px; font-size: 9.5pt;">
+                ${h}
+            </th>
+        `).join('');
+
+        const trs = sec.rows.map((r, i) => {
+            const bg = i % 2 === 0 ? '#ffffff' : '#f9fafb';
+            const tds = r.map((c, colIdx) => `
+                <td style="border: 1px solid #d1d5db; padding: 6px 10px; font-size: 9.5pt; ${colIdx === 0 ? 'font-weight: bold; text-align: center;' : ''}">
+                    ${c === undefined || c === null || c === '' ? '-' : String(c)}
+                </td>
+            `).join('');
+            return `<tr style="background-color: ${bg};">${tds}</tr>`;
+        }).join('');
+
+        return `
+            <table style="margin-top: 16px; border-collapse: collapse; width: 100%;">
+                <tr>
+                    <td colspan="${Math.max(sec.headers.length, 1)}" style="background-color: #1e3a8a; color: #ffffff; font-weight: bold; font-size: 11pt; padding: 8px 12px; border: 1px solid #1e3a8a;">
+                        ${sec.title} &nbsp;(${sec.rows.length} ${sec.rows.length === 1 ? 'record' : 'records'})
+                    </td>
+                </tr>
+                <thead>
+                    <tr>${ths}</tr>
+                </thead>
+                <tbody>
+                    ${sec.rows.length === 0 ? `<tr><td colspan="${Math.max(sec.headers.length, 1)}" style="border: 1px solid #d1d5db; padding: 10px; text-align: center; color: #9ca3af; font-style: italic;">No records matching filters</td></tr>` : trs}
+                </tbody>
+            </table>
+        `;
+    }).join('<br/>');
+
+    const excelHtml = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+            <meta charset="utf-8">
+            <!--[if gte mso 9]>
+            <xml>
+                <x:ExcelWorkbook>
+                    <x:ExcelWorksheets>
+                        <x:ExcelWorksheet>
+                            <x:Name>${title.slice(0, 31)}</x:Name>
+                            <x:WorksheetOptions>
+                                <x:DisplayGridlines/>
+                            </x:WorksheetOptions>
+                        </x:ExcelWorksheet>
+                    </x:ExcelWorksheets>
+                </x:ExcelWorkbook>
+            </xml>
+            <![endif]-->
+        </head>
+        <body>
+            <table style="border-collapse: collapse;">
+                <tr>
+                    <td colspan="8" style="font-size: 16pt; font-weight: bold; color: #0923b5;">
+                        ${officeName}
+                    </td>
+                </tr>
+                ${officeAddress ? `<tr><td colspan="8" style="font-size: 9.5pt; color: #4b5563;">${officeAddress}</td></tr>` : ''}
+                ${officeGstin ? `<tr><td colspan="8" style="font-size: 9.5pt; color: #4b5563;">GSTIN: ${officeGstin} | Mobile: ${officeMobile}</td></tr>` : ''}
+                <tr>
+                    <td colspan="8" style="font-size: 12pt; font-weight: bold; color: #111827;">
+                        ${title}
+                    </td>
+                </tr>
+                ${filterText ? `<tr><td colspan="8" style="font-size: 9.5pt; color: #047857; font-weight: bold;">${filterText}</td></tr>` : ''}
+                <tr>
+                    <td colspan="8" style="font-size: 9pt; color: #6b7280;">
+                        Date: ${new Date().toLocaleDateString('en-IN')} | Sections: ${sections.length} | Combined Records: ${totalRecordsAll}
+                    </td>
+                </tr>
+            </table>
+
+            ${sectionsHtml}
+        </body>
+        </html>
+    `;
+
+    const blob = new Blob(['\ufeff', excelHtml], { type: 'application/vnd.ms-excel;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `${filename}.xls`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+};
+
+/**
+ * Exports multiple sections into a single formatted Microsoft Word document (.doc).
+ */
+export const exportMultiReportToWord = ({
+    title = 'CONSOLIDATED REPORT',
+    company = {},
+    filterNotes = [],
+    sections = [], // Array of { title, headers, rows }
+    filename = 'Consolidated_Report',
+    orientation = 'auto'
+}) => {
+    const officeName = company.name || 'NRG JAISRI PRINTERS';
+    const officeAddress = company.address || '';
+    const officeGstin = company.gstin || '';
+    const officeMobile = company.mobile || '';
+
+    // Auto-detect orientation: if any section has more than 5 headers, landscape is best
+    const maxHeaders = sections.reduce((max, s) => Math.max(max, (s.headers || []).length), 0);
+    const isLandscape = orientation === 'landscape' || (orientation === 'auto' && maxHeaders > 5);
+
+    const filterHtml = filterNotes.length > 0
+        ? `<div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; padding: 8px 12px; margin: 10px 0 14px 0; border-radius: 6px; font-size: 9.5pt; color: #166534;">
+            <strong>Applied Filters:</strong> ${filterNotes.join(' &nbsp;|&nbsp; ')}
+           </div>`
+        : '';
+
+    const totalRecordsAll = sections.reduce((acc, s) => acc + (s.rows ? s.rows.length : 0), 0);
+
+    const sectionsHtml = sections.map((sec, sIdx) => {
+        const colWidthPct = sec.headers.length > 0 ? (100 / sec.headers.length).toFixed(1) : 'auto';
+        const ths = sec.headers.map((h, i) => `
+            <th style="background-color: #0923b5; color: #ffffff; padding: 6px 8px; font-size: 8.5pt; text-align: left; border: 1px solid #0923b5; font-weight: bold; text-transform: uppercase; width: ${i === 0 ? '4%' : `${colWidthPct}%`};">
+                ${h}
+            </th>
+        `).join('');
+
+        const trs = sec.rows.map((r, i) => {
+            const bg = i % 2 === 0 ? '#ffffff' : '#f9fafb';
+            const tds = r.map((c, colIdx) => `
+                <td style="padding: 5px 8px; font-size: 8.5pt; border: 1px solid #e5e7eb; color: #1f2937; word-break: break-word; overflow-wrap: break-word; ${colIdx === 0 ? 'font-weight: bold; color: #4b5563; text-align: center;' : ''}">
+                    ${c === undefined || c === null || c === '' ? '-' : String(c)}
+                </td>
+            `).join('');
+            return `<tr style="background-color: ${bg};">${tds}</tr>`;
+        }).join('');
+
+        return `
+            <div style="margin-top: 18px; margin-bottom: 6px; padding: 6px 10px; background-color: #eff6ff; border-left: 4px solid #0923b5; border-radius: 4px;">
+                <strong style="font-size: 10.5pt; color: #0923b5; text-transform: uppercase;">
+                    ${sIdx + 1}. ${sec.title}
+                </strong>
+                <span style="font-size: 9pt; color: #4b5563; margin-left: 8px;">
+                    (${sec.rows.length} ${sec.rows.length === 1 ? 'record' : 'records'})
+                </span>
+            </div>
+            <table>
+                <thead><tr>${ths}</tr></thead>
+                <tbody>
+                    ${sec.rows.length === 0 
+                        ? `<tr><td colspan="${Math.max(sec.headers.length, 1)}" style="padding: 10px; text-align: center; color: #9ca3af; font-size: 8.5pt; font-style: italic;">No records matching filters</td></tr>`
+                        : trs}
+                </tbody>
+            </table>
+        `;
+    }).join('');
+
+    const wordHtml = `
+        <html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
+        <head>
+            <meta charset='utf-8'>
+            <title>${title}</title>
+            <!--[if gte mso 9]>
+            <xml>
+                <w:WordDocument>
+                    <w:View>Print</w:View>
+                    <w:Zoom>100</w:Zoom>
+                    <w:DoNotOptimizeForBrowser/>
+                </w:WordDocument>
+            </xml>
+            <![endif]-->
+            <style>
+                @page Section1 {
+                    size: ${isLandscape ? '297mm 210mm' : '210mm 297mm'};
+                    mso-page-orientation: ${isLandscape ? 'landscape' : 'portrait'};
+                    margin: 10mm 10mm 10mm 10mm;
+                    mso-header-margin: 8mm;
+                    mso-footer-margin: 8mm;
+                }
+                div.Section1 { page: Section1; }
+                body { font-family: 'Segoe UI', Arial, sans-serif; color: #1f2937; margin: 0; padding: 0; }
+                table { width: 100% !important; max-width: 100% !important; border-collapse: collapse; margin-top: 6px; margin-bottom: 16px; table-layout: fixed; }
+                th, td { font-family: 'Segoe UI', Arial, sans-serif; word-wrap: break-word; overflow-wrap: break-word; }
+                .company-name { font-size: 16pt; font-weight: 800; color: #0923b5; margin: 0; }
+                .meta-text { font-size: 9pt; color: #4b5563; margin-top: 2px; }
+                .report-title { font-size: 13pt; font-weight: 800; color: #111827; margin: 0; }
+            </style>
+        </head>
+        <body>
+            <div class="Section1">
+                <div style="border-bottom: 2px solid #0923b5; padding-bottom: 10px; margin-bottom: 12px;">
+                    <table style="width: 100%; border: none; margin: 0;">
+                        <tr>
+                            <td style="vertical-align: top; border: none; padding: 0;">
+                                <h1 class="company-name">${officeName}</h1>
+                                ${officeAddress ? `<div class="meta-text">${officeAddress.replace(/\n/g, ', ')}</div>` : ''}
+                                ${officeGstin ? `<div class="meta-text">GSTIN: <strong>${officeGstin}</strong> &nbsp;|&nbsp; Mobile: <strong>${officeMobile}</strong></div>` : ''}
+                            </td>
+                            <td style="vertical-align: top; text-align: right; border: none; padding: 0;">
+                                <div class="report-title">${title}</div>
+                                <div class="meta-text">Generated: <strong>${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</strong></div>
+                                <div class="meta-text">Total Sections: <strong>${sections.length}</strong> &nbsp;|&nbsp; Combined Records: <strong>${totalRecordsAll}</strong></div>
+                            </td>
+                        </tr>
+                    </table>
+                </div>
+
+                ${filterHtml}
+
+                ${sectionsHtml}
+
+                <div style="margin-top: 24px; font-size: 8pt; color: #9ca3af; text-align: center; border-top: 1px solid #e5e7eb; padding-top: 8px;">
+                    Report generated by ${officeName} Invoice System &nbsp;•&nbsp; Page layout: A4 ${isLandscape ? 'Landscape' : 'Portrait'} &nbsp;•&nbsp; ${new Date().toLocaleString()}
+                </div>
+            </div>
+        </body>
+        </html>
+    `;
+
+    const blob = new Blob(['\ufeff', wordHtml], { type: 'application/msword;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `${filename}.doc`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+};
+
+/**
  * Exports a single invoice as a fully structured Microsoft Word document (.doc).
  */
 export const exportInvoiceToWord = (invoice, items = [], company = {}, filename = 'Invoice') => {
