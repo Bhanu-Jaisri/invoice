@@ -195,33 +195,69 @@ const Dashboard = () => {
     const [orderStatusFilter, setOrderStatusFilter] = useState('ALL'); // 'ALL', 'ACTIVE', 'PENDING', 'DELIVERED', 'PAY_PENDING', 'PAY_COMPLETED', 'MISSING'
     const [orderCategoryFilter, setOrderCategoryFilter] = useState('ALL'); // 'ALL', 'Daily Calendar', 'Monthly Calendar', 'Dairy', 'Other'
 
-    // Helper to test if an order has a given category
-    const doesOrderMatchCategory = (order, catFilter) => {
-        if (!catFilter || catFilter === 'ALL') return true;
-        const norm = catFilter.toLowerCase().trim();
+    // Shared helpers for extracting items & matching Item Type / Category across orders & quotations
+    const getItemTypeLabel = (it) => {
+        if (!it) return '';
+        return String(it.item_type || it.item_category || it.custom_item_type || '').trim();
+    };
 
-        const matchesSingle = (val) => {
-            if (!val) return norm === 'others' || norm === 'other';
-            const v = String(val).toLowerCase().trim();
-            if (norm === 'daily calendar' || norm === 'daily') {
-                return v.includes('daily');
-            }
-            if (norm === 'monthly calendar' || norm === 'monthly') {
-                return v.includes('monthly');
-            }
-            if (norm === 'dairy' || norm === 'diary') {
-                return v.includes('dairy') || v.includes('diary');
-            }
-            if (norm === 'others' || norm === 'other') {
-                return !v.includes('daily') && !v.includes('monthly') && !v.includes('dairy') && !v.includes('diary');
-            }
-            return v === norm;
-        };
-
-        if (Array.isArray(order.items) && order.items.length > 0) {
-            return order.items.some(it => matchesSingle(it.item_type || it.item_category));
+    const getDocumentItems = (doc) => {
+        if (!doc) return [];
+        if (Array.isArray(doc.items) && doc.items.length > 0) {
+            return doc.items;
         }
-        return matchesSingle(order.item_type);
+        if (doc.item_type || doc.quantity || doc.price_per_unit || doc.size || doc.slip_number) {
+            return [{
+                item_type: doc.item_type,
+                size: doc.size,
+                slip_number: doc.slip_number,
+                quantity: doc.quantity,
+                unit: doc.unit,
+                price_per_unit: doc.price_per_unit,
+                amount: doc.total_amount
+            }];
+        }
+        return [];
+    };
+
+    const getDocumentItemTypesList = (doc) => {
+        return getDocumentItems(doc).map(getItemTypeLabel).filter(Boolean);
+    };
+
+    const getDocumentItemTypesText = (doc) => {
+        const list = getDocumentItemTypesList(doc);
+        if (list.length > 0) return list.join(', ');
+        return doc?.item_type || '';
+    };
+
+    const doesSingleItemTypeMatch = (val, catFilter) => {
+        if (!catFilter || catFilter === 'ALL' || !String(catFilter).trim()) return true;
+        const norm = String(catFilter).toLowerCase().trim();
+        if (!val) return norm === 'others' || norm === 'other';
+        const v = String(val).toLowerCase().trim();
+        if (norm === 'daily calendar' || norm === 'daily') {
+            return v.includes('daily');
+        }
+        if (norm === 'monthly calendar' || norm === 'monthly') {
+            return v.includes('monthly');
+        }
+        if (norm === 'dairy' || norm === 'diary') {
+            return v.includes('dairy') || v.includes('diary');
+        }
+        if (norm === 'others' || norm === 'other') {
+            return !v.includes('daily') && !v.includes('monthly') && !v.includes('dairy') && !v.includes('diary');
+        }
+        return v.includes(norm);
+    };
+
+    // Helper to test if an order/quotation has a given category or item type
+    const doesOrderMatchCategory = (order, catFilter) => {
+        if (!catFilter || catFilter === 'ALL' || !String(catFilter).trim()) return true;
+        const docItems = getDocumentItems(order);
+        if (docItems.length > 0) {
+            return docItems.some(it => doesSingleItemTypeMatch(getItemTypeLabel(it), catFilter));
+        }
+        return doesSingleItemTypeMatch(order?.item_type, catFilter);
     };
 
     // Delivery modal state
@@ -259,6 +295,8 @@ const Dashboard = () => {
     const [exportCustomerFilter, setExportCustomerFilter] = useState('');
     const [exportCityFilter, setExportCityFilter] = useState('');
     const [exportAddressFilter, setExportAddressFilter] = useState('');
+    const [exportItemTypeFilter, setExportItemTypeFilter] = useState(''); // '' = all, or 'Daily Calendar', 'Monthly Calendar', 'Dairy', 'Other', or custom text
+    const [exportItemSplitMode, setExportItemSplitMode] = useState('per_item'); // 'per_item' (1 row per item) | 'combined' (1 row per order)
     // Date & Month filter state for Custom Column Export
     const [exportDateFilterMode, setExportDateFilterMode] = useState('all'); // 'all', 'month', 'date', 'range'
     const [exportMonthFilter, setExportMonthFilter] = useState(''); // 'YYYY-MM'
@@ -273,6 +311,8 @@ const Dashboard = () => {
         setExportCustomerFilter('');
         setExportCityFilter('');
         setExportAddressFilter('');
+        setExportItemTypeFilter(rType === 'orders' && orderCategoryFilter !== 'ALL' ? orderCategoryFilter : '');
+        setExportItemSplitMode('per_item');
         setExportDateFilterMode('all');
         setExportMonthFilter('');
         setExportSingleDateFilter('');
@@ -370,19 +410,89 @@ const Dashboard = () => {
             case 'round_off': return parseFloat(item.round_off || 0).toFixed(2);
             case 'total_amount': return parseFloat(item.total_amount || 0).toFixed(2);
             case 'status': return item.status || 'Active';
-            case 'item_type': return item.item_type || '-';
-            case 'size': return item.size || '-';
-            case 'slip_number': return item.slip_number || '-';
-            case 'quantity': return item.quantity !== undefined && item.quantity !== null ? item.quantity.toString() : '-';
-            case 'unit': return item.unit || '1';
-            case 'price_per_unit': return item.price_per_unit ? parseFloat(item.price_per_unit).toFixed(2) : '-';
+            case 'item_type': {
+                if (type === 'orders' || type === 'quotations') {
+                    const docItems = getDocumentItems(item);
+                    if (docItems.length > 0) {
+                        const labels = docItems.map(it => getItemTypeLabel(it) || '-');
+                        return labels.join(', ');
+                    }
+                }
+                return item.item_type || '-';
+            }
+            case 'size': {
+                if (type === 'orders' || type === 'quotations') {
+                    const docItems = getDocumentItems(item);
+                    if (docItems.length > 1) {
+                        const hasAny = docItems.some(it => it.size && String(it.size).trim() !== '');
+                        return hasAny ? docItems.map(it => (it.size && String(it.size).trim()) || '-').join(', ') : '-';
+                    }
+                    if (docItems.length === 1) return docItems[0].size || item.size || '-';
+                }
+                return item.size || '-';
+            }
+            case 'slip_number': {
+                if (type === 'orders' || type === 'quotations') {
+                    const docItems = getDocumentItems(item);
+                    if (docItems.length > 1) {
+                        const hasAny = docItems.some(it => it.slip_number && String(it.slip_number).trim() !== '');
+                        return hasAny ? docItems.map(it => (it.slip_number && String(it.slip_number).trim()) || '-').join(', ') : '-';
+                    }
+                    if (docItems.length === 1) return docItems[0].slip_number || item.slip_number || '-';
+                }
+                return item.slip_number || '-';
+            }
+            case 'quantity': {
+                if (type === 'orders' || type === 'quotations') {
+                    const docItems = getDocumentItems(item);
+                    if (docItems.length > 1) {
+                        const qtys = docItems.map(it => parseFloat(it.quantity || 0) || 0);
+                        const totalQty = qtys.reduce((sum, q) => sum + q, 0);
+                        return `${qtys.join(', ')} (Total: ${totalQty})`;
+                    }
+                    if (docItems.length === 1) {
+                        const q = docItems[0].quantity ?? item.quantity;
+                        return q !== undefined && q !== null && q !== '' ? q.toString() : '-';
+                    }
+                }
+                return item.quantity !== undefined && item.quantity !== null ? item.quantity.toString() : '-';
+            }
+            case 'unit': {
+                if (type === 'orders' || type === 'quotations') {
+                    const docItems = getDocumentItems(item);
+                    if (docItems.length > 1) {
+                        return docItems.map(it => it.unit || '1').join(', ');
+                    }
+                    if (docItems.length === 1) return docItems[0].unit || item.unit || '1';
+                }
+                return item.unit || '1';
+            }
+            case 'price_per_unit': {
+                if (type === 'orders' || type === 'quotations') {
+                    const docItems = getDocumentItems(item);
+                    if (docItems.length > 1) {
+                        const hasAny = docItems.some(it => it.price_per_unit !== undefined && it.price_per_unit !== null && it.price_per_unit !== '' && parseFloat(it.price_per_unit) > 0);
+                        return hasAny
+                            ? docItems.map(it => (it.price_per_unit !== undefined && it.price_per_unit !== null && it.price_per_unit !== '' ? parseFloat(it.price_per_unit).toFixed(2) : '-')).join(', ')
+                            : '-';
+                    }
+                    if (docItems.length === 1) {
+                        const p = docItems[0].price_per_unit ?? item.price_per_unit;
+                        return p ? parseFloat(p).toFixed(2) : '-';
+                    }
+                }
+                return item.price_per_unit ? parseFloat(item.price_per_unit).toFixed(2) : '-';
+            }
             case 'approval_status': return item.approval_status || 'Pending';
             case 'delivery_status': return item.delivery_status || 'Not Delivered';
             case 'payment_status': {
                 if (type === 'orders') return getOrderPaymentDisplayStatus(item);
                 return item.payment_status || 'Not Received';
             }
-            case 'advance_amount': return item.advance_amount ? parseFloat(item.advance_amount).toFixed(2) : '0.00';
+            case 'advance_amount': {
+                if (item._isSubItemRow) return '';
+                return item.advance_amount ? parseFloat(item.advance_amount).toFixed(2) : '0.00';
+            }
             case 'notes': return item.notes || '-';
             default: return item[key] ? String(item[key]) : '-';
         }
@@ -425,8 +535,13 @@ const Dashboard = () => {
         const raw = getRawExportItems(type);
         const custFilter = exportCustomerFilter.trim().toLowerCase();
         const cityFilter = exportCityFilter.trim().toLowerCase();
+        const itemFilter = exportItemTypeFilter.trim();
 
         return raw.filter(item => {
+            // Item Type / Category Filter (applies to Orders and Quotations)
+            if (itemFilter && (type === 'orders' || type === 'quotations')) {
+                if (!doesOrderMatchCategory(item, itemFilter)) return false;
+            }
             // Party / Customer Filter
             if (custFilter) {
                 const pName = getItemPartyName(item, type).toLowerCase();
@@ -454,6 +569,76 @@ const Dashboard = () => {
         });
     };
 
+    const getExportRowRecords = (type) => {
+        const targetDocs = getTargetExportItems(type);
+        if (exportItemSplitMode !== 'per_item' || (type !== 'orders' && type !== 'quotations')) {
+            return targetDocs;
+        }
+        const itemFilter = exportItemTypeFilter.trim();
+        const expanded = [];
+        targetDocs.forEach(doc => {
+            const docItems = getDocumentItems(doc);
+            const matchingItems = itemFilter
+                ? docItems.filter(it => doesSingleItemTypeMatch(getItemTypeLabel(it), itemFilter))
+                : docItems;
+            if (matchingItems.length === 0) {
+                expanded.push(doc);
+                return;
+            }
+            matchingItems.forEach((it, itemIdx) => {
+                const qty = parseFloat(it.quantity || 0) || 0;
+                const rate = parseFloat(it.price_per_unit || 0) || 0;
+                const itemAmt = (it.amount !== undefined && it.amount !== null && it.amount !== '')
+                    ? it.amount
+                    : (qty * rate || (docItems.length === 1 ? doc.total_amount : 0));
+                expanded.push({
+                    ...doc,
+                    _isSubItemRow: itemIdx > 0,
+                    item_type: getItemTypeLabel(it) || '-',
+                    size: it.size || '-',
+                    slip_number: it.slip_number || '-',
+                    quantity: it.quantity,
+                    unit: it.unit || '1',
+                    price_per_unit: it.price_per_unit,
+                    total_amount: itemAmt,
+                    items: [it]
+                });
+            });
+        });
+        return expanded;
+    };
+
+    const buildExportFilterNotes = (htmlBold = false) => {
+        const fmt = (label, val) => htmlBold ? `${label}: <strong>${val}</strong>` : `${label}: ${val}`;
+        const notes = [];
+        if (exportDateFilterMode === 'month' && exportMonthFilter) {
+            notes.push(fmt('Month', formatMonthYear(exportMonthFilter)));
+        } else if (exportDateFilterMode === 'date' && exportSingleDateFilter) {
+            notes.push(fmt('Date', formatDate(exportSingleDateFilter)));
+        } else if (exportDateFilterMode === 'range') {
+            if (exportStartDateFilter && exportEndDateFilter) {
+                notes.push(fmt('Period', `${formatDate(exportStartDateFilter)} to ${formatDate(exportEndDateFilter)}`));
+            } else if (exportStartDateFilter) {
+                notes.push(fmt('From Date', formatDate(exportStartDateFilter)));
+            } else if (exportEndDateFilter) {
+                notes.push(fmt('To Date', formatDate(exportEndDateFilter)));
+            }
+        }
+        if (exportItemTypeFilter.trim()) {
+            notes.push(fmt('Item Type', exportItemTypeFilter.trim()));
+        }
+        if (exportCityFilter.trim()) {
+            notes.push(fmt('City', toTitleCase(exportCityFilter.trim())));
+        }
+        if (exportCustomerFilter.trim()) {
+            notes.push(fmt('Party', exportCustomerFilter.trim()));
+        }
+        if (exportItemSplitMode === 'per_item' && (selectedReportTypes.includes('orders') || selectedReportTypes.includes('quotations'))) {
+            notes.push(fmt('View', 'Item-wise (1 row per item)'));
+        }
+        return notes;
+    };
+
     const getConsolidatedExportFileName = (extension = '') => {
         let typePart = 'Custom_Report';
         if (selectedReportTypes.length === 1) {
@@ -478,6 +663,10 @@ const Dashboard = () => {
             } else if (exportEndDateFilter) {
                 filterTag += `_To_${exportEndDateFilter}`;
             }
+        }
+        if (exportItemTypeFilter.trim()) {
+            const cleanItemType = exportItemTypeFilter.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 20);
+            filterTag += `_Item_${cleanItemType}`;
         }
         if (exportCityFilter.trim()) {
             const cleanCity = toTitleCase(exportCityFilter.trim()).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 20);
@@ -506,11 +695,13 @@ const Dashboard = () => {
                 return { error: `Please select at least one column for ${TYPE_LABELS[type] || type}.` };
             }
 
-            const targetItems = getTargetExportItems(type);
+            const targetItems = getExportRowRecords(type);
             const headers = ['S.No', ...activeCols.map(c => c.label)];
-            const rows = targetItems.map((item, idx) => {
+            let docSeq = 0;
+            const rows = targetItems.map((item) => {
+                const sno = item._isSubItemRow ? '' : ++docSeq;
                 const rowVals = activeCols.map(c => getCellValue(item, c.key, type));
-                return [idx + 1, ...rowVals];
+                return [sno, ...rowVals];
             });
 
             sections.push({
@@ -551,26 +742,7 @@ const Dashboard = () => {
             ? (TYPE_TITLES[selectedReportTypes[0]] || 'CUSTOM REPORT')
             : 'CONSOLIDATED MULTI-DOCUMENT REPORT';
 
-        const filterNotes = [];
-        if (exportDateFilterMode === 'month' && exportMonthFilter) {
-            filterNotes.push(`Month: ${formatMonthYear(exportMonthFilter)}`);
-        } else if (exportDateFilterMode === 'date' && exportSingleDateFilter) {
-            filterNotes.push(`Date: ${formatDate(exportSingleDateFilter)}`);
-        } else if (exportDateFilterMode === 'range') {
-            if (exportStartDateFilter && exportEndDateFilter) {
-                filterNotes.push(`Period: ${formatDate(exportStartDateFilter)} to ${formatDate(exportEndDateFilter)}`);
-            } else if (exportStartDateFilter) {
-                filterNotes.push(`From Date: ${formatDate(exportStartDateFilter)}`);
-            } else if (exportEndDateFilter) {
-                filterNotes.push(`To Date: ${formatDate(exportEndDateFilter)}`);
-            }
-        }
-        if (exportCityFilter.trim()) {
-            filterNotes.push(`City: ${toTitleCase(exportCityFilter.trim())}`);
-        }
-        if (exportCustomerFilter.trim()) {
-            filterNotes.push(`Party: ${exportCustomerFilter.trim()}`);
-        }
+        const filterNotes = buildExportFilterNotes(false);
 
         exportMultiReportToExcel({
             title: titleText,
@@ -602,26 +774,7 @@ const Dashboard = () => {
             ? (TYPE_TITLES[selectedReportTypes[0]] || 'CUSTOM REPORT')
             : 'CONSOLIDATED MULTI-DOCUMENT REPORT';
 
-        const filterNotes = [];
-        if (exportDateFilterMode === 'month' && exportMonthFilter) {
-            filterNotes.push(`Month: <strong>${formatMonthYear(exportMonthFilter)}</strong>`);
-        } else if (exportDateFilterMode === 'date' && exportSingleDateFilter) {
-            filterNotes.push(`Date: <strong>${formatDate(exportSingleDateFilter)}</strong>`);
-        } else if (exportDateFilterMode === 'range') {
-            if (exportStartDateFilter && exportEndDateFilter) {
-                filterNotes.push(`Period: <strong>${formatDate(exportStartDateFilter)} to ${formatDate(exportEndDateFilter)}</strong>`);
-            } else if (exportStartDateFilter) {
-                filterNotes.push(`From Date: <strong>${formatDate(exportStartDateFilter)}</strong>`);
-            } else if (exportEndDateFilter) {
-                filterNotes.push(`To Date: <strong>${formatDate(exportEndDateFilter)}</strong>`);
-            }
-        }
-        if (exportCityFilter.trim()) {
-            filterNotes.push(`City: <strong>${toTitleCase(exportCityFilter.trim())}</strong>`);
-        }
-        if (exportCustomerFilter.trim()) {
-            filterNotes.push(`Party: <strong>${exportCustomerFilter.trim()}</strong>`);
-        }
+        const filterNotes = buildExportFilterNotes(true);
 
         exportMultiReportToWord({
             title: titleText,
@@ -667,42 +820,21 @@ const Dashboard = () => {
                 ? (TYPE_TITLES[selectedReportTypes[0]] || 'CUSTOM REPORT')
                 : 'CONSOLIDATED MULTI-DOCUMENT REPORT';
 
-            const filterNotes = [];
-            if (exportDateFilterMode === 'month' && exportMonthFilter) {
-                filterNotes.push(`Month: <strong>${formatMonthYear(exportMonthFilter)}</strong>`);
-            } else if (exportDateFilterMode === 'date' && exportSingleDateFilter) {
-                filterNotes.push(`Date: <strong>${formatDate(exportSingleDateFilter)}</strong>`);
-            } else if (exportDateFilterMode === 'range') {
-                if (exportStartDateFilter && exportEndDateFilter) {
-                    filterNotes.push(`Period: <strong>${formatDate(exportStartDateFilter)} to ${formatDate(exportEndDateFilter)}</strong>`);
-                } else if (exportStartDateFilter) {
-                    filterNotes.push(`From Date: <strong>${formatDate(exportStartDateFilter)}</strong>`);
-                } else if (exportEndDateFilter) {
-                    filterNotes.push(`To Date: <strong>${formatDate(exportEndDateFilter)}</strong>`);
-                }
-            }
-            if (exportCityFilter.trim()) {
-                filterNotes.push(`City: <strong>${toTitleCase(exportCityFilter.trim())}</strong>`);
-            }
-            if (exportCustomerFilter.trim()) {
-                filterNotes.push(`Party: <strong>${exportCustomerFilter.trim()}</strong>`);
-            }
+            const filterNotes = buildExportFilterNotes(true);
 
             const sectionsHtml = sections.map((sec, sIdx) => {
                 const tableHeadersHtml = sec.activeCols.map(c => `<th style="padding: 7px 6px; text-align: left; font-size: 8.5px; font-weight: bold; text-transform: uppercase; color: #374151; border-bottom: 2px solid #d1d5db; word-break: break-word;">${c.label}</th>`).join('');
 
-                const tableRowsHtml = sec.targetItems.map((item, idx) => {
-                    const cellsHtml = sec.activeCols.map(c => {
-                        const val = getCellValue(item, c.key, sec.typeKey);
-                        return `<td style="padding: 5px 6px; font-size: 8.5px; color: #111827; border-bottom: 1px solid #e5e7eb; word-break: break-word;">${val}</td>`;
-                    }).join('');
-                    return `<tr><td style="padding: 5px 6px; font-size: 8.5px; font-weight: bold; color: #4b5563; border-bottom: 1px solid #e5e7eb; text-align: center;">${idx + 1}</td>${cellsHtml}</tr>`;
+                const tableRowsHtml = sec.rows.map((row) => {
+                    const [sno, ...vals] = row;
+                    const cellsHtml = vals.map(val => `<td style="padding: 5px 6px; font-size: 8.5px; color: #111827; border-bottom: 1px solid #e5e7eb; word-break: break-word;">${val === '' ? '&nbsp;' : val}</td>`).join('');
+                    return `<tr><td style="padding: 5px 6px; font-size: 8.5px; font-weight: bold; color: #4b5563; border-bottom: 1px solid #e5e7eb; text-align: center;">${sno === '' ? '&nbsp;' : sno}</td>${cellsHtml}</tr>`;
                 }).join('');
 
                 return `
                     <div style="margin-top: 18px; margin-bottom: 6px; padding: 6px 10px; background-color: #f3f4f6; border-left: 4px solid #0923b5; border-radius: 4px;">
                         <span style="font-size: 11px; font-weight: bold; color: #0923b5; text-transform: uppercase;">${sIdx + 1}. ${sec.title}</span>
-                        <span style="font-size: 10px; color: #6b7280; margin-left: 8px;">(${sec.targetItems.length} records)</span>
+                        <span style="font-size: 10px; color: #6b7280; margin-left: 8px;">(${sec.rows.length} records)</span>
                     </div>
                     <table style="width: 100%; border-collapse: collapse; margin-bottom: 14px; table-layout: fixed;">
                         <thead>
@@ -712,7 +844,7 @@ const Dashboard = () => {
                             </tr>
                         </thead>
                         <tbody>
-                            ${sec.targetItems.length === 0 
+                            ${sec.rows.length === 0 
                                 ? `<tr><td colspan="${sec.activeCols.length + 1}" style="padding: 10px; text-align: center; color: #9ca3af; font-size: 8.5px; font-style: italic;">No records matching filters</td></tr>` 
                                 : tableRowsHtml}
                         </tbody>
@@ -1734,7 +1866,7 @@ const Dashboard = () => {
                                                         {ord.customer_name}
                                                     </div>
                                                     <div className="text-[11px] text-gray-500 mt-0.5">
-                                                        {formatDate(ord.order_date)} • {ord.item_type || 'Custom'}
+                                                        {formatDate(ord.order_date)} • {getDocumentItemTypesText(ord) || 'Custom'}
                                                     </div>
                                                 </div>
                                                 <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border whitespace-nowrap ${status?.missing === 'BOTH'
@@ -2322,9 +2454,13 @@ const Dashboard = () => {
                                             <td className="p-4 text-sm text-gray-600">{formatDate(q.quotation_date)}</td>
                                             <td className="p-4 text-sm font-semibold text-gray-800">{q.customer_name}</td>
                                             <td className="p-4 text-sm text-gray-600">
-                                                <span className="bg-blue-50 text-primary font-semibold text-xs px-2.5 py-1 rounded-full">
-                                                    {q.item_type}
-                                                </span>
+                                                <div className="flex flex-wrap gap-1">
+                                                    {(getDocumentItemTypesList(q).length > 0 ? getDocumentItemTypesList(q) : [q.item_type || '-']).map((t, idx) => (
+                                                        <span key={idx} className="bg-blue-50 text-primary font-semibold text-xs px-2.5 py-0.5 rounded-full">
+                                                            {t}
+                                                        </span>
+                                                    ))}
+                                                </div>
                                             </td>
                                             <td className="p-4 text-sm font-bold text-gray-900">₹{parseFloat(q.total_amount).toFixed(2)}</td>
                                             <td className="p-4">
@@ -2811,7 +2947,7 @@ const Dashboard = () => {
                                                             {order.customer_address && (
                                                                 <div className="text-[11px] text-gray-400 mt-0.5 leading-tight">{order.customer_address}</div>
                                                             )}
-                                                            <div className="mt-1">
+                                                            <div className="mt-1 flex flex-wrap items-center gap-1">
                                                                 {order.gstin && order.gstin.trim() ? (
                                                                     <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
                                                                         <span>GSTIN:</span> {order.gstin}
@@ -2821,6 +2957,14 @@ const Dashboard = () => {
                                                                         Without GSTIN
                                                                     </span>
                                                                 )}
+                                                                {getDocumentItemTypesList(order).map((itType, idx) => (
+                                                                    <span
+                                                                        key={idx}
+                                                                        className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200"
+                                                                    >
+                                                                        {itType}
+                                                                    </span>
+                                                                ))}
                                                             </div>
                                                         </td>
                                                         <td className="p-4 text-sm font-bold text-gray-900">
@@ -3265,17 +3409,38 @@ const Dashboard = () => {
                 });
                 const uniqueDates = Array.from(dateCounts.keys()).sort().reverse();
 
+                // Extract unique item types across selected orders / quotations
+                const hasItemTypeCapableDocs = selectedReportTypes.includes('orders') || selectedReportTypes.includes('quotations');
+                const itemTypeMap = new Map();
+                combinedRawItems.forEach(({ item, type }) => {
+                    if (type === 'orders' || type === 'quotations') {
+                        getDocumentItemTypesList(item).forEach(label => {
+                            const key = label.toLowerCase();
+                            if (!itemTypeMap.has(key)) {
+                                itemTypeMap.set(key, label);
+                            }
+                        });
+                    }
+                });
+                const uniqueItemTypes = Array.from(itemTypeMap.values()).sort((a, b) => a.localeCompare(b));
+
                 const isDateFilterActive = exportDateFilterMode !== 'all' && Boolean(
                     (exportDateFilterMode === 'month' && exportMonthFilter) ||
                     (exportDateFilterMode === 'date' && exportSingleDateFilter) ||
                     (exportDateFilterMode === 'range' && (exportStartDateFilter || exportEndDateFilter))
                 );
-                const isExportFilterActive = Boolean(exportCustomerFilter.trim() || exportCityFilter.trim() || isDateFilterActive);
+                const isExportFilterActive = Boolean(
+                    exportCustomerFilter.trim() ||
+                    exportCityFilter.trim() ||
+                    exportItemTypeFilter.trim() ||
+                    isDateFilterActive
+                );
 
                 const clearAllExportFilters = () => {
                     setExportCustomerFilter('');
                     setExportCityFilter('');
                     setExportAddressFilter('');
+                    setExportItemTypeFilter('');
                     setExportDateFilterMode('all');
                     setExportMonthFilter('');
                     setExportSingleDateFilter('');
@@ -3285,6 +3450,7 @@ const Dashboard = () => {
 
                 const totalTargetRecords = combinedTargetItems.length;
                 const totalRawRecords = combinedRawItems.length;
+                const totalTargetExportRows = selectedReportTypes.reduce((sum, type) => sum + getExportRowRecords(type).length, 0);
 
                 // Check if any selected type has 0 columns selected
                 const typesWithoutColumns = selectedReportTypes.filter(type => (selectedColumnsByType[type] || []).length === 0);
@@ -3821,10 +3987,104 @@ const Dashboard = () => {
                                         </div>
                                     </div>
 
+                                    {/* Item Type / Category Filter & Multi-Item Row Mode (for Order Forms & Quotations) */}
+                                    {hasItemTypeCapableDocs && (
+                                        <div className="pt-2.5 border-t border-indigo-200/70 space-y-2.5">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <label className="text-[11px] font-bold text-gray-700 flex items-center space-x-1">
+                                                    <Tag size={13} className="text-amber-600" />
+                                                    <span>Filter by Item Type (Order Forms & Quotations)</span>
+                                                </label>
+                                                <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-gray-200">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setExportItemSplitMode('per_item')}
+                                                        className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer ${exportItemSplitMode === 'per_item'
+                                                            ? 'bg-primary text-white shadow-2xs'
+                                                            : 'text-gray-600 hover:bg-gray-100'
+                                                            }`}
+                                                        title="Expand multi-item orders into separate rows for each item type"
+                                                    >
+                                                        Item-wise (1 Row / Item)
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setExportItemSplitMode('combined')}
+                                                        className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer ${exportItemSplitMode === 'combined'
+                                                            ? 'bg-amber-600 text-white shadow-2xs'
+                                                            : 'text-gray-600 hover:bg-gray-100'
+                                                            }`}
+                                                        title="Show 1 row per order with all item types listed together"
+                                                    >
+                                                        Combined (1 Row / Order)
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {[
+                                                    { key: '', label: 'All Item Types' },
+                                                    { key: 'Daily Calendar', label: 'Daily Calendar' },
+                                                    { key: 'Monthly Calendar', label: 'Monthly Calendar' },
+                                                    { key: 'Dairy', label: 'Dairy' },
+                                                    { key: 'Other', label: 'Others' }
+                                                ].map(cat => {
+                                                    const itemEligible = combinedRawItems.filter(({ type }) => type === 'orders' || type === 'quotations');
+                                                    const count = cat.key === ''
+                                                        ? itemEligible.length
+                                                        : itemEligible.filter(({ item }) => doesOrderMatchCategory(item, cat.key)).length;
+                                                    const isSelected = exportItemTypeFilter.trim().toLowerCase() === cat.key.toLowerCase();
+                                                    return (
+                                                        <button
+                                                            key={cat.key || 'ALL'}
+                                                            type="button"
+                                                            onClick={() => setExportItemTypeFilter(cat.key)}
+                                                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer flex items-center space-x-1 ${isSelected
+                                                                ? 'bg-amber-600 text-white font-bold shadow-xs'
+                                                                : 'bg-white border border-gray-200 text-gray-700 hover:bg-amber-50'
+                                                                }`}
+                                                        >
+                                                            <span>{cat.label}</span>
+                                                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-white/20 text-white' : 'bg-gray-100 text-gray-600'}`}>
+                                                                {count}
+                                                            </span>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+
+                                            <div className="relative">
+                                                <input
+                                                    type="text"
+                                                    list="export-item-type-options"
+                                                    value={exportItemTypeFilter}
+                                                    onChange={(e) => setExportItemTypeFilter(e.target.value)}
+                                                    placeholder="Or type/select specific item type (e.g. Daily Calendar, Monthly Calendar, Dairy, Pamphlet...)"
+                                                    className="w-full bg-white border border-gray-300 rounded-lg pl-3 pr-7 py-2 text-xs text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary shadow-xs"
+                                                />
+                                                {exportItemTypeFilter && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setExportItemTypeFilter('')}
+                                                        className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-0.5 rounded cursor-pointer"
+                                                        title="Clear item type filter"
+                                                    >
+                                                        <X size={13} />
+                                                    </button>
+                                                )}
+                                                <datalist id="export-item-type-options">
+                                                    {uniqueItemTypes.map((itName, i) => (
+                                                        <option key={i} value={itName} />
+                                                    ))}
+                                                </datalist>
+                                            </div>
+                                        </div>
+                                    )}
+
                                     {totalTargetRecords === 0 && (
                                         <div className="bg-amber-50 border border-amber-200 text-amber-800 text-[11px] p-2.5 rounded-lg flex items-center space-x-2">
                                             <AlertCircle size={14} className="shrink-0 text-amber-600" />
-                                            <span>No records match the selected date, month, city, or party filters across the selected document types. Change or clear filters to view and export records.</span>
+                                            <span>No records match the selected date, month, city, party, or item type filters across the selected document types. Change or clear filters to view and export records.</span>
                                         </div>
                                     )}
                                 </div>
@@ -3928,36 +4188,36 @@ const Dashboard = () => {
                                     <button
                                         type="button"
                                         onClick={handleRunExportExcel}
-                                        disabled={isAnyColumnEmpty || totalTargetRecords === 0}
+                                        disabled={isAnyColumnEmpty || totalTargetExportRows === 0}
                                         className="flex-1 sm:flex-initial bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-1.5 shadow-sm transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
                                         title="Download as single formatted Excel spreadsheet (.xls)"
                                     >
                                         <FileSpreadsheet size={16} />
-                                        <span>Download Excel ({totalTargetRecords})</span>
+                                        <span>Download Excel ({totalTargetExportRows})</span>
                                     </button>
 
                                     {/* Export Word Button */}
                                     <button
                                         type="button"
                                         onClick={handleRunExportWord}
-                                        disabled={isAnyColumnEmpty || totalTargetRecords === 0}
+                                        disabled={isAnyColumnEmpty || totalTargetExportRows === 0}
                                         className="flex-1 sm:flex-initial bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-1.5 shadow-sm transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
                                         title="Download as single Microsoft Word document (.doc)"
                                     >
                                         <FileText size={16} />
-                                        <span>Download Word ({totalTargetRecords})</span>
+                                        <span>Download Word ({totalTargetExportRows})</span>
                                     </button>
 
                                     {/* Export PDF Button */}
                                     <button
                                         type="button"
                                         onClick={handleRunExportPDF}
-                                        disabled={generatingPdf || isAnyColumnEmpty || totalTargetRecords === 0}
+                                        disabled={generatingPdf || isAnyColumnEmpty || totalTargetExportRows === 0}
                                         className="flex-1 sm:flex-initial bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-1.5 shadow-sm transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
                                         title="Download as single combined PDF Report (.pdf)"
                                     >
                                         {generatingPdf ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-                                        <span>Download PDF ({totalTargetRecords})</span>
+                                        <span>Download PDF ({totalTargetExportRows})</span>
                                     </button>
                                 </div>
                             </div>

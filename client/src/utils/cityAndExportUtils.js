@@ -1,5 +1,15 @@
 // Utility functions for City Extraction and Word / Excel / PDF Document Exports
 
+const formatDate = (dateString) => {
+    if (!dateString) return '-';
+    const date = new Date(dateString);
+    if (isNaN(date.getTime())) return String(dateString);
+    const day = String(date.getDate()).padStart(2, '0');
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const year = date.getFullYear();
+    return `${day}-${month}-${year}`;
+};
+
 export const COMMON_CITIES = [
     'Sivakasi', 'Virudhunagar', 'Madurai', 'Chennai', 'Coimbatore', 'Tiruchirappalli', 'Trichy',
     'Tirunelveli', 'Salem', 'Erode', 'Tiruppur', 'Vellore', 'Thanjavur', 'Dindigul',
@@ -316,7 +326,7 @@ export const exportMultiReportToExcel = ({
             const bg = i % 2 === 0 ? '#ffffff' : '#f9fafb';
             const tds = r.map((c, colIdx) => `
                 <td style="border: 1px solid #d1d5db; padding: 6px 10px; font-size: 9.5pt; ${colIdx === 0 ? 'font-weight: bold; text-align: center;' : ''}">
-                    ${c === undefined || c === null || c === '' ? '-' : String(c)}
+                    ${c === undefined || c === null ? '-' : c === '' ? '' : String(c)}
                 </td>
             `).join('');
             return `<tr style="background-color: ${bg};">${tds}</tr>`;
@@ -436,7 +446,7 @@ export const exportMultiReportToWord = ({
             const bg = i % 2 === 0 ? '#ffffff' : '#f9fafb';
             const tds = r.map((c, colIdx) => `
                 <td style="padding: 5px 8px; font-size: 8.5pt; border: 1px solid #e5e7eb; color: #1f2937; word-break: break-word; overflow-wrap: break-word; ${colIdx === 0 ? 'font-weight: bold; color: #4b5563; text-align: center;' : ''}">
-                    ${c === undefined || c === null || c === '' ? '-' : String(c)}
+                    ${c === undefined || c === null ? '-' : c === '' ? '&nbsp;' : String(c)}
                 </td>
             `).join('');
             return `<tr style="background-color: ${bg};">${tds}</tr>`;
@@ -747,26 +757,45 @@ export const exportOrderToWord = (order, items = [], company = {}, filename = 'O
     const isLandscape = items.length > 2 || items.some(it => it.designs && it.designs.length > 0);
 
     const itemRows = (items || []).map((item, idx) => {
-        const qty = item.quantity || 1;
-        const rate = parseFloat(item.price_per_unit || 0).toFixed(2);
-        const total = parseFloat((item.price_per_unit ? qty * item.price_per_unit : order.total_amount) || 0).toFixed(2);
+        const qty = parseFloat(item.quantity || 0) || 0;
+        const rateNum = parseFloat(item.price_per_unit || 0) || 0;
+        const rate = rateNum.toFixed(2);
+        const computedLineTotal = item.amount !== undefined && item.amount !== null && item.amount !== ''
+            ? parseFloat(item.amount)
+            : (rateNum > 0 ? qty * rateNum : (items.length === 1 ? parseFloat(order.total_amount || 0) : 0));
+        const total = (isNaN(computedLineTotal) ? 0 : computedLineTotal).toFixed(2);
+
+        let parsedDesigns = Array.isArray(item.parsedDesigns) ? item.parsedDesigns : null;
+        if (!parsedDesigns && item.designs) {
+            if (Array.isArray(item.designs)) {
+                parsedDesigns = item.designs;
+            } else if (typeof item.designs === 'string') {
+                try {
+                    const parsed = JSON.parse(item.designs);
+                    if (Array.isArray(parsed)) parsedDesigns = parsed;
+                } catch (e) {}
+            }
+        }
 
         let detailsText = item.details || item.custom_item_type || '-';
-        if (item.designs && Array.isArray(item.designs) && item.designs.length > 0) {
-            const dText = item.designs.map(d => `D#${d.design_number}: ${d.quantity || 0}`).join(', ');
-            detailsText += `<br/><span style="font-size: 8pt; color: #4b5563;">Designs: ${dText}</span>`;
+        if (parsedDesigns && parsedDesigns.length > 0) {
+            const validDesigns = parsedDesigns.filter(d => d && (d.quantity || d.design_number));
+            if (validDesigns.length > 0) {
+                const dText = validDesigns.map(d => `D#${d.design_number}: ${d.quantity || 0}`).join(', ');
+                detailsText = `${detailsText !== '-' ? `${detailsText}<br/>` : ''}<span style="font-size: 8pt; color: #4b5563;">Designs: ${dText}</span>`;
+            }
         }
 
         return `
             <tr>
                 <td style="border: 1px solid #d1d5db; padding: 6px 4px; text-align: center; font-size: 8.5pt;">${idx + 1}</td>
-                <td style="border: 1px solid #d1d5db; padding: 6px 6px; font-size: 8.5pt; font-weight: bold; color: #0923b5;">${item.item_category || item.item_type || '-'}</td>
+                <td style="border: 1px solid #d1d5db; padding: 6px 6px; font-size: 8.5pt; font-weight: bold; color: #0923b5;">${item.item_type || item.item_category || '-'}</td>
                 <td style="border: 1px solid #d1d5db; padding: 6px 6px; font-size: 8.5pt;">${detailsText}</td>
                 <td style="border: 1px solid #d1d5db; padding: 6px 6px; text-align: center; font-size: 8.5pt;">${item.size || '-'}</td>
                 <td style="border: 1px solid #d1d5db; padding: 6px 6px; text-align: center; font-size: 8.5pt; font-weight: bold;">${item.slip_number || '-'}</td>
                 <td style="border: 1px solid #d1d5db; padding: 6px 6px; text-align: center; font-size: 8.5pt;">${item.sheeter || '-'}</td>
                 <td style="border: 1px solid #d1d5db; padding: 6px 6px; text-align: center; font-size: 8.5pt;">${item.bottom_color ? `B:${item.bottom_color}` : ''} ${item.top_color ? `T:${item.top_color}` : ''}</td>
-                <td style="border: 1px solid #d1d5db; padding: 6px 6px; text-align: center; font-size: 8.5pt; font-weight: bold;">${qty}</td>
+                <td style="border: 1px solid #d1d5db; padding: 6px 6px; text-align: center; font-size: 8.5pt; font-weight: bold;">${qty || '-'}</td>
                 <td style="border: 1px solid #d1d5db; padding: 6px 6px; text-align: right; font-size: 8.5pt;">₹${rate}</td>
                 <td style="border: 1px solid #d1d5db; padding: 6px 6px; text-align: right; font-size: 8.5pt; font-weight: bold;">₹${total}</td>
             </tr>

@@ -180,7 +180,7 @@ const OrderPreview = () => {
 
         const cleanCust = (order.customer_name || 'customer').replace(/[^a-zA-Z0-9_-]/g, '_');
         const cleanOrder = (order.order_number || 'order').replace(/[\/\\]/g, '_');
-        exportOrderToWord(order, orderItemsWithParsedDesigns, company, `${cleanOrder}_${cleanCust}`);
+        exportOrderToWord(order, orderItems, company, `${cleanOrder}_${cleanCust}`);
     };
 
     const handleDownloadExcel = () => {
@@ -193,16 +193,23 @@ const OrderPreview = () => {
             mobile: order.office_mobile || user.office_mobile || ''
         };
         const headers = ['#', 'Particulars / Description', 'Size', 'Slip #', 'Qty', 'Unit', 'Rate (₹)', 'Total (₹)'];
-        const rows = (orderItemsWithParsedDesigns || []).map((item, idx) => [
-            idx + 1,
-            item.item_type || '-',
-            item.size || '-',
-            item.slip_number || '-',
-            item.quantity || 1,
-            item.unit || '1',
-            parseFloat(item.price_per_unit || 0).toFixed(2),
-            parseFloat(item.total_amount || 0).toFixed(2)
-        ]);
+        const rows = (orderItems || []).map((item, idx) => {
+            const qty = parseFloat(item.quantity || 0) || 0;
+            const rate = parseFloat(item.price_per_unit || 0) || 0;
+            const total = item.amount !== undefined && item.amount !== null && item.amount !== ''
+                ? parseFloat(item.amount)
+                : qty * rate;
+            return [
+                idx + 1,
+                item.item_type || item.item_category || '-',
+                item.size || '-',
+                item.slip_number || '-',
+                qty || '-',
+                item.unit || '1',
+                rate.toFixed(2),
+                (isNaN(total) ? 0 : total).toFixed(2)
+            ];
+        });
         const filterNotes = [
             `Order #: ${order.order_number}`,
             `Date: ${formatDate(order.order_date)}`,

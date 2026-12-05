@@ -163,7 +163,7 @@ const QuotationPreview = () => {
 
         const cleanCust = (quotation.customer_name || 'customer').replace(/[^a-zA-Z0-9_-]/g, '_');
         const cleanQuote = (quotation.quotation_number || 'quotation').replace(/[\/\\]/g, '_');
-        exportQuotationToWord(quotation, quotationItemsWithParsedDesigns, company, `${cleanQuote}_${cleanCust}`);
+        exportQuotationToWord(quotation, quotationItems, company, `${cleanQuote}_${cleanCust}`);
     };
 
     const handleDownloadExcel = () => {
@@ -176,14 +176,21 @@ const QuotationPreview = () => {
             mobile: quotation.office_mobile || user.office_mobile || ''
         };
         const headers = ['#', 'Particulars / Description', 'Qty', 'Unit', 'Rate (₹)', 'Total (₹)'];
-        const rows = (quotationItemsWithParsedDesigns || []).map((item, idx) => [
-            idx + 1,
-            item.item_type || '-',
-            item.quantity || 1,
-            item.unit || '1',
-            parseFloat(item.price_per_unit || 0).toFixed(2),
-            parseFloat(item.total_amount || 0).toFixed(2)
-        ]);
+        const rows = (quotationItems || []).map((item, idx) => {
+            const qty = parseFloat(item.quantity || 0) || 0;
+            const rate = parseFloat(item.price_per_unit || 0) || 0;
+            const total = item.amount !== undefined && item.amount !== null && item.amount !== ''
+                ? parseFloat(item.amount)
+                : qty * rate;
+            return [
+                idx + 1,
+                item.item_type || item.item_category || '-',
+                qty || '-',
+                item.unit || '1',
+                rate.toFixed(2),
+                (isNaN(total) ? 0 : total).toFixed(2)
+            ];
+        });
         const filterNotes = [
             `Quotation #: ${quotation.quotation_number}`,
             `Date: ${formatDate(quotation.quotation_date)}`,
