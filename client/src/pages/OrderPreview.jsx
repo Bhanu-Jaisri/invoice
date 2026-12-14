@@ -4,7 +4,7 @@ import { ArrowLeft, Printer, Download, FileText, FileSpreadsheet } from 'lucide-
 import { formatCurrency } from '../utils/numberToWords';
 import { applyTheme } from '../utils/theme';
 import { exportReportToWord, exportReportToExcel, extractCityFromAddress, exportOrderToWord, exportElementToA4Pdf } from '../utils/cityAndExportUtils';
-import signatureImg from '../assets/signature.jpg?inline';
+import signatureImg from '../assets/signatureDataUrl';
 
 const formatDate = (dateString) => {
     if (!dateString) return '';

@@ -1,5 +1,5 @@
 // Utility functions for City Extraction and Word / Excel / PDF Document Exports
-import signatureImg from '../assets/signature.jpg?inline';
+import signatureImg from '../assets/signatureDataUrl';
 
 const formatDate = (dateString) => {
     if (!dateString) return '-';
