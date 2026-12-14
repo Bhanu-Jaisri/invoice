@@ -4,6 +4,7 @@ import { ArrowLeft, Printer, Download, FileText, FileSpreadsheet } from 'lucide-
 import { formatCurrency } from '../utils/numberToWords';
 import { applyTheme } from '../utils/theme';
 import { exportInvoiceToWord, exportReportToExcel, extractCityFromAddress, exportElementToA4Pdf } from '../utils/cityAndExportUtils';
+import signatureImg from '../assets/signature.jpg?inline';
 
 const formatDate = (dateString) => {
     if (!dateString) return '';
@@ -408,8 +409,15 @@ const InvoicePreview = () => {
                     </div>
                     <div className="mt-4">
                         <div className="flex justify-end pr-4">
-                            <div className="text-right">
-                                <div className="text-xs font-bold text-gray-800 mb-8 lowercase">For: <span className="uppercase">{officeName}</span></div>
+                            <div className="text-center">
+                                <div className="text-xs font-bold text-gray-800 mb-1 lowercase">For: <span className="uppercase">{officeName}</span></div>
+                                <div className="flex justify-center my-1">
+                                    <img
+                                        src={signatureImg}
+                                        alt="Authorized Signatory"
+                                        className="h-12 w-auto object-contain mix-blend-multiply"
+                                    />
+                                </div>
                                 <div className="text-[10px] text-gray-600">Authorized Signatory</div>
                             </div>
                         </div>

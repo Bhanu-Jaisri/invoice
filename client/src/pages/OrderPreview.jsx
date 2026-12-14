@@ -4,6 +4,7 @@ import { ArrowLeft, Printer, Download, FileText, FileSpreadsheet } from 'lucide-
 import { formatCurrency } from '../utils/numberToWords';
 import { applyTheme } from '../utils/theme';
 import { exportReportToWord, exportReportToExcel, extractCityFromAddress, exportOrderToWord, exportElementToA4Pdf } from '../utils/cityAndExportUtils';
+import signatureImg from '../assets/signature.jpg?inline';
 
 const formatDate = (dateString) => {
     if (!dateString) return '';
@@ -632,9 +633,16 @@ const OrderPreview = () => {
 
                 {/* Sign-off */}
                 <div className="mt-6 flex justify-end border-t border-gray-100 pt-4">
-                    <div className="text-center w-56 space-y-8">
+                    <div className="text-center w-56">
                         <div className="text-xs text-gray-400 font-bold uppercase tracking-wider">
                             For {order.office_name}
+                        </div>
+                        <div className="flex justify-center my-2">
+                            <img
+                                src={signatureImg}
+                                alt="Authorized Signatory"
+                                className="h-12 w-auto object-contain mix-blend-multiply"
+                            />
                         </div>
                         <div className="border-t border-gray-300 pt-1 text-xs text-gray-500 font-semibold">
                             Authorized Signatory
